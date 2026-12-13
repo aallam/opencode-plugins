@@ -4,11 +4,18 @@ A configurable reviewer for OpenCode permission prompts, verified with v2.5.1.
 It reviews an action only when OpenCode would already ask you. A configured deny
 still wins.
 
-## Install from a checkout
+## Install
 
-Add the absolute path to this package's directory to the `plugins` array in
-your global `opencode.json`. The plugin is inactive until you supply a
-configuration and opt in a project.
+```sh
+opencode plugin add @aallam/opencode-approve
+```
+
+If you previously installed from a checkout, remove that checkout path from the
+`plugins` array in your global `opencode.json` before installing the npm package.
+
+## Configure
+
+The plugin is inactive until you supply a configuration and opt in a project.
 
 Create `~/.config/opencode/approval-review.json` (honors `XDG_CONFIG_HOME`).
 Keep this file outside any project. The plugin also accepts an absolute
@@ -40,7 +47,7 @@ For OpenAI or a compatible Chat Completions service, set `type` to
 and choose a chat model. Set the auth environment variable to match your
 provider. The chat adapter requests a small JSON decision in the reply.
 SystemOne instead receives a typed `choice` question and returns a decision in
-`answers.review.choice`. The endpoints are not interchangeable.
+`answers.review.choice`. Restart OpenCode after saving the configuration.
 
 ## Automatic approvals
 
@@ -79,3 +86,8 @@ The local audit lives at `$XDG_STATE_HOME/opencode/approval-review.jsonl`
 (default `~/.local/state/opencode/approval-review.jsonl`). It records the
 action type, the model's decision, and the effect returned by the hook, without
 recording the request text. OpenCode can still enforce a stricter managed rule.
+
+## Install from a checkout
+
+Add the absolute path to `packages/approve` to the `plugins` array in your global
+`opencode.json`, then follow the [configuration instructions](#configure).
