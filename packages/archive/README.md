@@ -21,9 +21,12 @@ Run `/archived` or choose **Browse archived sessions** from the command palette.
 The picker lists archived sessions across projects on the connected OpenCode
 server. Search the loaded sessions by title, directory, or session ID. Choose
 **Load more archived sessions** to browse older entries. Press Enter to open a
-session. You can continue the conversation while it stays archived. Run
-`/unarchive` or choose **Unarchive current session** to restore it to the regular
-session list.
+read-only transcript of user and assistant messages. Scroll with the arrow keys,
+Page Up, or Page Down. Press **Ctrl+L** to load older messages, **Esc** to go back
+to the picker, or **Ctrl+U** to unarchive and open the normal composer.
+
+For a session you've opened by ID, `/unarchive` or **Unarchive current session**
+restores it to the regular session list.
 
 ## Use from a checkout
 

@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui";
+import { previewArchivedSession } from "./transcript.tsx";
 
 export default Plugin.define({
   id: "local-session-archive",
@@ -101,21 +102,25 @@ async function browseArchived(context) {
   const loadMore = Symbol("load more");
   const sessions = new Map();
   let cursor;
+  let fetchPage = true;
+  let current;
 
-  do {
-    const page = await context.client.session.list(
-      cursor
-        ? { cursor, limit: pageSize }
-        : { archived: true, parentID: null, order: "desc", limit: pageSize },
-    );
-    for (const session of page.data) {
-      sessions.set(session.id, {
-        title: session.title || session.id,
-        description: session.location.directory,
-        value: session.id,
-      });
+  for (;;) {
+    if (fetchPage) {
+      const page = await context.client.session.list(
+        cursor
+          ? { cursor, limit: pageSize }
+          : { archived: true, parentID: null, order: "desc", limit: pageSize },
+      );
+      for (const session of page.data) {
+        sessions.set(session.id, {
+          title: session.title || session.id,
+          description: session.location.directory,
+          value: session.id,
+        });
+      }
+      cursor = page.data.length === pageSize ? page.cursor?.next : undefined;
     }
-    cursor = page.data.length === pageSize ? page.cursor?.next : undefined;
 
     if (sessions.size === 0) {
       context.ui.toast.show({ message: "No archived sessions" });
@@ -130,6 +135,7 @@ async function browseArchived(context) {
     const selected = await context.ui.dialog.select({
       title: "Archived sessions",
       placeholder: "Search loaded sessions",
+      current,
       options,
       search(query, candidates) {
         const search = query.trim().toLowerCase();
@@ -143,10 +149,20 @@ async function browseArchived(context) {
       },
     });
 
-    if (selected === loadMore) continue;
-    if (selected && !context.ui.tabs.focus(selected)) {
-      context.ui.router.navigate({ type: "session", sessionID: selected });
+    if (selected === loadMore) {
+      fetchPage = true;
+      continue;
     }
-    return;
-  } while (cursor);
+    if (!selected) return;
+
+    current = selected;
+    const restored = await previewArchivedSession(context, sessions.get(selected));
+    if (restored) {
+      if (!context.ui.tabs.focus(selected)) {
+        context.ui.router.navigate({ type: "session", sessionID: selected });
+      }
+      return;
+    }
+    fetchPage = false;
+  }
 }
