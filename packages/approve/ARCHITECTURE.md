@@ -40,10 +40,11 @@ marks the configured reviewer. Only requests in the plugin's review scope cross 
 - **Before review.** OpenCode evaluates agent and session rules, managed policy, and any
   applicable saved approvals. A configured or managed deny stops the action before the
   permission hook. The plugin skips requests OpenCode already allows. [OpenCode permission evaluation](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/permission.ts#L225-L255)
-- **During review.** The plugin can turn `ask` into `allow` when the model approves and the
-  action meets the local `autoAllow` rules, such as a matching literal shell command. A model
-  `deny` blocks the action when `blockOnDeny` is enabled. Otherwise the request stays at `ask`.
-  A timeout, invalid response, or request outside the plugin's review scope also leaves `ask` in place.
+- **During review.** In reviewer mode, the model's policy-based `allow` can approve a verified
+  action. In allowlist mode, approval also requires a configured file action or an exact shell
+  command. A model `deny` blocks the action when `blockOnDeny` is enabled. Otherwise a denial
+  stays at `ask`. A timeout, invalid response, or request outside the review scope also leaves
+  `ask` in place.
 - **After review.** OpenCode can still require human approval under managed policy, even when
   the reviewer allows the action. The terminal shows remaining `ask` requests in `prompt`
   mode. Its built-in `autoaccept` answers ordinary requests with **Allow once** and leaves
@@ -54,10 +55,12 @@ marks the configured reviewer. Only requests in the plugin's review scope cross 
 The plugin reads user-level `approval-review.json` when it starts. It registers a permission
 hook for opted-in local projects and reviews `read`, `edit`, and `shell` requests from top-level
 sessions. It uses OpenCode's session API to read bounded recent user text and identify the
-proposed tool call.
+proposed tool call. A matching project override selects its reviewer endpoint, model, credentials,
+and policy. Otherwise the server uses the default reviewer.
 
 The review request contains that user text, the action type, and its permission resources. Shell
-requests also include the command and working directory. File contents, tool output, and
+requests also include the command and working directory. Reviewer-mode edits include a summary
+of the change's size and whether it applies to every match. File contents, tool output, and
 attachments stay out of the review request. The adapter sends a typed `choice` to a System One
 endpoint or asks a Chat Completions endpoint for a JSON verdict.
 

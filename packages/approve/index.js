@@ -73,6 +73,7 @@ async function evaluateEligibility(
   config,
 ) {
   const tool = toolInvocation(messages, event.source);
+  const reviewerApprovals = config.approvalMode === "reviewer";
   if (event.action === "shell") {
     const input = tool?.name === "shell" ? tool.state.input : undefined;
     if (
@@ -89,7 +90,7 @@ async function evaluateEligibility(
       !input.background &&
       event.resources.length === 1 &&
       event.resources[0] === input.command &&
-      config.shellCommands.has(input.command);
+      (reviewerApprovals || config.shellCommands.has(input.command));
     return {
       eligible,
       details: { command: input.command, workingDirectory: cwd },
@@ -102,7 +103,20 @@ async function evaluateEligibility(
     localPath(project, directory, tool.state.input?.path),
   ]);
   if (!resource || resource !== requested) return;
-  return { eligible: config.fileActions.has(event.action), details: {} };
+  const details = {};
+  if (reviewerApprovals && event.action === "edit") {
+    const { oldString, newString, replaceAll } = tool.state.input;
+    if (!boundedStrings([oldString, newString], 8192)) return;
+    details.edit = {
+      oldTextLength: oldString.length,
+      newTextLength: newString.length,
+      replaceAll: replaceAll === true,
+    };
+  }
+  return {
+    eligible: reviewerApprovals || config.fileActions.has(event.action),
+    details,
+  };
 }
 
 async function audit(path, entry) {
@@ -190,6 +204,26 @@ export default Plugin.define({
     });
     if (!project) return () => rpc.dispose();
 
+    const reviewer =
+      config.projectOverrides.find((override) =>
+        within(override.directory, directory),
+      )?.reviewer ?? config.reviewer;
+    let reviewRoot = project;
+    if (config.approvalMode === "reviewer") {
+      const workspace = context.location.project?.directory;
+      const root =
+        workspace && (await realpath(workspace).catch(() => undefined));
+      reviewRoot = directory;
+      if (
+        root &&
+        dirname(root) !== root &&
+        within(project, root) &&
+        within(root, directory)
+      ) {
+        reviewRoot = root;
+      }
+    }
+
     let inFlight = 0;
     const registration = await context.permission.hook(
       "evaluate",
@@ -226,13 +260,13 @@ export default Plugin.define({
             const scope = await evaluateEligibility(
               event,
               messages,
-              project,
+              reviewRoot,
               directory,
               config,
             );
             if (!scope) return;
             const decision = await review(
-              config.reviewer,
+              reviewer,
               {
                 userRequests: user,
                 action: event.action,

@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import plugin from "../index.js";
@@ -73,8 +73,10 @@ async function fixture(t, options = {}) {
     await mkdtemp(join(tmpdir(), "opencode-approve-")),
   );
   const project = join(root, "project");
-  await mkdir(project);
-  const target = join(project, "readme.txt");
+  const nested = join(project, "nested");
+  await mkdir(nested, { recursive: true });
+  const directory = options.nested ? nested : project;
+  const target = join(directory, "readme.txt");
   await writeFile(target, "File contents are never sent.");
   const outside = join(root, "outside.txt");
   await writeFile(outside, "Outside the review scope.");
@@ -90,6 +92,10 @@ async function fixture(t, options = {}) {
     endpoint: `${server.url}/v1/systemone`,
     model: "fixture",
   };
+  if (options.policy !== undefined) {
+    reviewer.policyFile = join(root, "policy.md");
+    await writeFile(reviewer.policyFile, options.policy);
+  }
   const path = join(root, "review.json");
 
   const previous = {
@@ -114,7 +120,9 @@ async function fixture(t, options = {}) {
         fileActions: ["read"],
         shellCommands: ["git status --short"],
       },
-      ...options.config,
+      ...(typeof options.config === "function"
+        ? options.config({ project, nested, reviewer })
+        : options.config),
     }),
   );
   let hook;
@@ -122,7 +130,10 @@ async function fixture(t, options = {}) {
   let messages;
   const settings = new Map();
   const dispose = await plugin.setup({
-    location: { directory: options.outside ? root : project },
+    location: {
+      directory: options.outside ? root : directory,
+      project: { directory: project },
+    },
     options: { reviewer: { endpoint: "https://ignored.invalid" } },
     permission: {
       hook: async (name, callback) => {
@@ -146,7 +157,7 @@ async function fixture(t, options = {}) {
     session: {
       get: async () => ({
         parentID: options.child ? "parent" : undefined,
-        location: { directory: project },
+        location: { directory },
       }),
       context: async () => messages,
     },
@@ -195,7 +206,13 @@ async function fixture(t, options = {}) {
                     type: "tool",
                     id: "call",
                     name: action,
-                    state: { input: { path: target } },
+                    state: {
+                      input: {
+                        path: target,
+                        oldString: "old text",
+                        newString: "new text",
+                      },
+                    },
                   },
                 ],
               },
@@ -267,6 +284,158 @@ test("enforces scoped approvals by default and leaves other requests to OpenCode
   assert.equal((await f.evaluate()).effect, "ask");
   assert.equal(f.calls.length, calls);
   await f.audit();
+});
+
+test("reviewer mode uses model verdicts without literal shell allowlist entries", async (t) => {
+  const verdicts = ["allow", "allow", "ask"];
+  const f = await fixture(t, {
+    config: { autoAllow: { mode: "reviewer" } },
+    respond: (res) => answer(res, verdicts.shift()),
+  });
+  assert.equal(
+    (await f.evaluate("shell", ["git diff --stat"])).effect,
+    "allow",
+  );
+  assert.equal((await f.evaluate("shell", ["npm test"])).effect, "allow");
+  assert.equal(
+    (await f.evaluate("shell", ["git push origin main"])).effect,
+    "ask",
+  );
+  assert.deepEqual(
+    f.calls.map(({ body }) => JSON.parse(body.state).command),
+    ["git diff --stat", "npm test", "git push origin main"],
+  );
+  await f.audit();
+});
+
+test("reviewer mode keeps transformed shell commands and out-of-project actions at ask", async (t) => {
+  const f = await fixture(t, {
+    config: { projects: ["/"], autoAllow: { mode: "reviewer" } },
+  });
+  f.setMessages(shellMessages("git diff --stat && git status --short"));
+  assert.equal(
+    (await f.evaluate("shell", ["git diff --stat", "git status --short"]))
+      .effect,
+    "ask",
+  );
+  assert.equal(
+    JSON.parse(f.calls[0].body.state).command,
+    "git diff --stat && git status --short",
+  );
+  f.setMessages(
+    shellMessages("git diff --stat", { workdir: dirname(f.outside) }),
+  );
+  assert.equal((await f.evaluate("shell", ["git diff --stat"])).effect, "ask");
+  assert.equal(f.calls.length, 1);
+  await f.audit();
+});
+
+test("reviewer mode can approve a bounded edit and sends only its size", async (t) => {
+  const f = await fixture(t, { config: { autoAllow: { mode: "reviewer" } } });
+  assert.equal((await f.evaluate("edit")).effect, "allow");
+  const input = JSON.parse(f.calls[0].body.state);
+  assert.deepEqual(input.edit, {
+    oldTextLength: 8,
+    newTextLength: 8,
+    replaceAll: false,
+  });
+  assert.doesNotMatch(f.calls[0].body.state, /old text|new text/);
+  await f.audit();
+});
+
+test("loads the private policy as reviewer instructions", async (t) => {
+  const policy = "Ask before deploying to the synthetic shared workspace.";
+  const f = await fixture(t, { policy });
+  await f.evaluate();
+  assert.ok(f.calls[0].body.questions.review.instructions.includes(policy));
+  assert.ok(!f.calls[0].body.state.includes(policy));
+  await f.audit();
+});
+
+test("uses the deepest project reviewer without inheriting the default credentials or policy", async (t) => {
+  const openai = await mockServer(t, (res) => {
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: '{"decision":"allow"}' },
+          },
+        ],
+      }),
+    );
+  });
+  const defaultPolicy = "Default provider's private fixture policy.";
+  const f = await fixture(t, {
+    nested: true,
+    policy: defaultPolicy,
+    config: ({ project, nested, reviewer }) => ({
+      reviewer: {
+        ...reviewer,
+        auth: { type: "env", name: "FIXTURE_DEFAULT_KEY" },
+      },
+      autoAllow: { mode: "reviewer" },
+      projectOverrides: {
+        [project]: { reviewer: { ...reviewer, model: "parent-fixture" } },
+        [nested]: {
+          reviewer: {
+            type: "chat-completions",
+            model: "openai-fixture",
+            endpoint: `${openai.url}/v1/chat/completions`,
+          },
+        },
+      },
+    }),
+  });
+  assert.equal(
+    (await f.evaluate("shell", ["git diff --stat"])).effect,
+    "allow",
+  );
+  assert.equal(f.calls.length, 0);
+  assert.equal(openai.calls.length, 1);
+  const [call] = openai.calls;
+  assert.equal(call.path, "/v1/chat/completions");
+  assert.equal(call.body.model, "openai-fixture");
+  assert.equal(call.headers.authorization, undefined);
+  assert.ok(!call.body.messages[0].content.includes(defaultPolicy));
+  await f.audit();
+});
+
+test("uses the default reviewer outside the override directory", async (t) => {
+  const f = await fixture(t, {
+    config: ({ nested, reviewer }) => ({
+      projectOverrides: {
+        [nested]: { reviewer: { ...reviewer, model: "nested-fixture" } },
+      },
+    }),
+  });
+  assert.equal((await f.evaluate()).effect, "allow");
+  assert.equal(f.calls[0].body.model, "fixture");
+  await f.audit();
+});
+
+test("rejects an incomplete project reviewer instead of inheriting the default", async (t) => {
+  await assert.rejects(
+    fixture(t, {
+      config: ({ project }) => ({
+        projectOverrides: {
+          [project]: { reviewer: { model: "incomplete-fixture" } },
+        },
+      }),
+    }),
+    /Configure a reviewer type, model, and endpoint/,
+  );
+});
+
+test("rejects mixed reviewer and allowlist approval settings", async (t) => {
+  await assert.rejects(
+    fixture(t, {
+      config: {
+        autoAllow: { mode: "reviewer", shellCommands: ["git diff --stat"] },
+      },
+    }),
+    /Remove fileActions and shellCommands/,
+  );
 });
 
 test("keeps a model denial overridable unless blocking is enabled", async (t) => {
