@@ -51,7 +51,7 @@ export default Plugin.define({
             }
 
             try {
-              const { status, reason, model, approvalMode } = await sessionReview(
+              const { status, reason, model } = await sessionReview(
                 route.sessionID,
                 command,
               );
@@ -60,7 +60,7 @@ export default Plugin.define({
                   status === "unavailable"
                     ? ((reason && unavailableMessages[reason]) ??
                       "Approval review is unavailable in this session.")
-                    : ["Approval review", model, approvalMode, status]
+                    : ["Approval review", model, status]
                         .filter(Boolean)
                         .join(" · "),
               });

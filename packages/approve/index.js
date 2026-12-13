@@ -65,15 +65,8 @@ async function localPath(project, directory, path) {
   if (file && within(project, file) && !sensitivePath(file)) return file;
 }
 
-async function evaluateEligibility(
-  event,
-  messages,
-  project,
-  directory,
-  config,
-) {
+async function evaluateEligibility(event, messages, project, directory) {
   const tool = toolInvocation(messages, event.source);
-  const reviewerApprovals = config.approvalMode === "reviewer";
   if (event.action === "shell") {
     const input = tool?.name === "shell" ? tool.state.input : undefined;
     if (
@@ -89,8 +82,7 @@ async function evaluateEligibility(
     const eligible =
       !input.background &&
       event.resources.length === 1 &&
-      event.resources[0] === input.command &&
-      (reviewerApprovals || config.shellCommands.has(input.command));
+      event.resources[0] === input.command;
     return {
       eligible,
       details: { command: input.command, workingDirectory: cwd },
@@ -104,7 +96,7 @@ async function evaluateEligibility(
   ]);
   if (!resource || resource !== requested) return;
   const details = {};
-  if (reviewerApprovals && event.action === "edit") {
+  if (event.action === "edit") {
     const { oldString, newString, replaceAll } = tool.state.input;
     if (!boundedStrings([oldString, newString], 8192)) return;
     details.edit = {
@@ -113,10 +105,7 @@ async function evaluateEligibility(
       replaceAll: replaceAll === true,
     };
   }
-  return {
-    eligible: reviewerApprovals || config.fileActions.has(event.action),
-    details,
-  };
+  return { eligible: true, details };
 }
 
 async function audit(path, entry) {
@@ -170,7 +159,7 @@ export default Plugin.define({
   id: "opencode-approve",
   async setup(context) {
     const loaded = await loadConfig();
-    const config = loaded?.mode === "off" ? undefined : loaded;
+    const config = loaded?.inactiveReason ? undefined : loaded;
     const directory =
       context.location && !context.location.workspaceID
         ? await realpath(context.location.directory).catch(() => undefined)
@@ -192,7 +181,7 @@ export default Plugin.define({
         if (!config) {
           return {
             status: "unavailable",
-            reason: loaded ? "globally-disabled" : "missing-config",
+            reason: loaded?.inactiveReason ?? "missing-config",
           };
         }
         if (!reviewer) {
@@ -203,11 +192,7 @@ export default Plugin.define({
           return { status: "unavailable", reason: "unsupported-session", ...display };
         }
         const key = pauseKey(sessionID);
-        const info = {
-          model: reviewer.model,
-          approvalMode: config.approvalMode,
-          ...display,
-        };
+        const info = { model: reviewer.model, ...display };
         if (command === "off") {
           await context.storage.set(key, true);
           return { status: "off", ...info };
@@ -224,21 +209,15 @@ export default Plugin.define({
     });
     if (!project) return () => rpc.dispose();
 
-    let reviewRoot = project;
-    if (config.approvalMode === "reviewer") {
-      const workspace = context.location.project?.directory;
-      const root =
-        workspace && (await realpath(workspace).catch(() => undefined));
-      reviewRoot = directory;
-      if (
-        root &&
-        dirname(root) !== root &&
-        within(project, root) &&
-        within(root, directory)
-      ) {
-        reviewRoot = root;
-      }
-    }
+    const workspace = context.location.project?.directory;
+    const root = workspace && (await realpath(workspace).catch(() => undefined));
+    const reviewRoot =
+      root &&
+      dirname(root) !== root &&
+      within(project, root) &&
+      within(root, directory)
+        ? root
+        : directory;
 
     let inFlight = 0;
     const registration = await context.permission.hook(
@@ -278,7 +257,6 @@ export default Plugin.define({
               messages,
               reviewRoot,
               directory,
-              config,
             );
             if (!scope) return;
             const decision = await review(

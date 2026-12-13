@@ -117,10 +117,6 @@ async function fixture(t, options = {}) {
       JSON.stringify({
         projects: [project],
         reviewer,
-        autoAllow: {
-          fileActions: ["read"],
-          shellCommands: ["git status --short"],
-        },
         ...(typeof options.config === "function"
           ? options.config({ project, nested, reviewer })
           : options.config),
@@ -261,10 +257,9 @@ test("a reviewer asking for approval preserves the native prompt", async (t) => 
   }
 });
 
-test("enforces scoped approvals by default and leaves other requests to OpenCode", async (t) => {
+test("enforces eligibility limits and leaves other requests to OpenCode", async (t) => {
   const f = await fixture(t);
   assert.equal((await f.evaluate()).effect, "allow");
-  assert.equal((await f.evaluate("edit")).effect, "ask");
   assert.equal((await f.evaluate("read", [f.secret])).effect, "ask");
   assert.equal((await f.evaluate("read", [f.link])).effect, "ask");
   assert.equal((await f.evaluate("read", [f.outside])).effect, "ask");
@@ -288,10 +283,9 @@ test("enforces scoped approvals by default and leaves other requests to OpenCode
   await f.audit();
 });
 
-test("reviewer mode uses model verdicts without literal shell allowlist entries", async (t) => {
+test("uses the model verdict for complete shell requests", async (t) => {
   const verdicts = ["allow", "allow", "ask"];
   const f = await fixture(t, {
-    config: { autoAllow: { mode: "reviewer" } },
     respond: (res) => answer(res, verdicts.shift()),
   });
   assert.equal(
@@ -310,9 +304,9 @@ test("reviewer mode uses model verdicts without literal shell allowlist entries"
   await f.audit();
 });
 
-test("reviewer mode keeps transformed shell commands and out-of-project actions at ask", async (t) => {
+test("keeps transformed shell commands and out-of-project actions at ask", async (t) => {
   const f = await fixture(t, {
-    config: { projects: ["/"], autoAllow: { mode: "reviewer" } },
+    config: { projects: ["/"] },
   });
   f.setMessages(shellMessages("git diff --stat && git status --short"));
   assert.equal(
@@ -332,8 +326,8 @@ test("reviewer mode keeps transformed shell commands and out-of-project actions 
   await f.audit();
 });
 
-test("reviewer mode can approve a bounded edit and sends only its size", async (t) => {
-  const f = await fixture(t, { config: { autoAllow: { mode: "reviewer" } } });
+test("can approve a bounded edit and sends only its size", async (t) => {
+  const f = await fixture(t);
   assert.equal((await f.evaluate("edit")).effect, "allow");
   const input = JSON.parse(f.calls[0].body.state);
   assert.deepEqual(input.edit, {
@@ -349,7 +343,9 @@ test("loads the private policy as reviewer instructions", async (t) => {
   const policy = "Ask before deploying to the synthetic shared workspace.";
   const f = await fixture(t, { policy });
   await f.evaluate();
-  assert.ok(f.calls[0].body.questions.review.instructions.includes(policy));
+  const instructions = f.calls[0].body.questions.review.instructions;
+  assert.ok(instructions.includes(policy));
+  assert.doesNotMatch(instructions, /Allow routine task-related inspection/);
   assert.ok(!f.calls[0].body.state.includes(policy));
   await f.audit();
 });
@@ -376,7 +372,6 @@ test("uses the deepest project reviewer without inheriting the default credentia
         ...reviewer,
         auth: { type: "env", name: "FIXTURE_DEFAULT_KEY" },
       },
-      autoAllow: { mode: "reviewer" },
       showStatus: true,
       projectOverrides: {
         [project]: { reviewer: { ...reviewer, model: "parent-fixture" } },
@@ -402,7 +397,6 @@ test("uses the deepest project reviewer without inheriting the default credentia
   assert.deepEqual(await f.sessionReview("status"), {
     status: "on",
     model: "openai-fixture",
-    approvalMode: "reviewer",
     showStatus: true,
   });
   assert.equal(call.headers.authorization, undefined);
@@ -433,17 +427,6 @@ test("rejects an incomplete project reviewer instead of inheriting the default",
       }),
     }),
     /Configure a reviewer type, model, and endpoint/,
-  );
-});
-
-test("rejects mixed reviewer and allowlist approval settings", async (t) => {
-  await assert.rejects(
-    fixture(t, {
-      config: {
-        autoAllow: { mode: "reviewer", shellCommands: ["git diff --stat"] },
-      },
-    }),
-    /Remove fileActions and shellCommands/,
   );
 });
 
@@ -504,17 +487,14 @@ test("pauses and resumes review for a single session", async (t) => {
   assert.deepEqual(await f.sessionReview("status"), {
     status: "on",
     model: "fixture",
-    approvalMode: "allowlist",
   });
   assert.deepEqual(await f.sessionReview("off"), {
     status: "off",
     model: "fixture",
-    approvalMode: "allowlist",
   });
   assert.deepEqual(await f.sessionReview("status"), {
     status: "off",
     model: "fixture",
-    approvalMode: "allowlist",
   });
   assert.equal((await f.evaluate()).effect, "ask");
   assert.equal(f.calls.length, 0);
@@ -523,7 +503,6 @@ test("pauses and resumes review for a single session", async (t) => {
   assert.deepEqual(await f.sessionReview("status", "another-session"), {
     status: "on",
     model: "fixture",
-    approvalMode: "allowlist",
   });
   assert.equal(
     (await f.evaluate("read", ["readme.txt"], { sessionID: "another-session" }))
@@ -533,7 +512,6 @@ test("pauses and resumes review for a single session", async (t) => {
   assert.deepEqual(await f.sessionReview("on"), {
     status: "on",
     model: "fixture",
-    approvalMode: "allowlist",
   });
   assert.equal((await f.evaluate()).effect, "allow");
   assert.equal(f.calls.length, 2);
@@ -547,7 +525,6 @@ test("pausing during model review preserves the pending permission prompt", asyn
   assert.deepEqual(await f.sessionReview("off"), {
     status: "off",
     model: "fixture",
-    approvalMode: "allowlist",
   });
   answer(res, "allow");
   assert.equal((await permission).effect, "ask");

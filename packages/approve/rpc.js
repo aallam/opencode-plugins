@@ -27,7 +27,6 @@ export const ApprovalReview = Rpc.define({
             ],
           },
           model: { type: "string", minLength: 1 },
-          approvalMode: { enum: ["allowlist", "reviewer"] },
           showStatus: { type: "boolean" },
         },
         required: ["status"],

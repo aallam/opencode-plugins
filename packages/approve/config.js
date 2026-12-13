@@ -39,7 +39,7 @@ export function within(root, target) {
   return !isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`);
 }
 
-/** Loads the user-owned policy, a disabled marker, or undefined for a missing file. */
+/** Loads the user-owned policy, an inactive reason, or undefined for a missing file. */
 export async function loadConfig(env = process.env) {
   const configHome = env.XDG_CONFIG_HOME || join(homedir(), ".config");
   const path =
@@ -56,9 +56,10 @@ export async function loadConfig(env = process.env) {
     throw error;
   }
   const mode = raw?.mode ?? "enforce";
-  if (mode === "off") return { mode };
+  if (mode === "off") return { inactiveReason: "globally-disabled" };
   if (mode !== "enforce")
     throw new Error('Approval review mode must be "enforce" or "off"');
+
   const projects = arrayOfStrings(raw?.projects, "projects");
   if (projects.length === 0 || !projects.every(isAbsolute)) {
     throw new Error("Configure at least one absolute project directory");
@@ -68,42 +69,10 @@ export async function loadConfig(env = process.env) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 30_000) {
     throw new Error("timeoutMs must be between 100 and 30000");
   }
-  const approvalMode = raw.autoAllow?.mode ?? "allowlist";
-  if (!["allowlist", "reviewer"].includes(approvalMode)) {
-    throw new Error('autoAllow.mode must be "allowlist" or "reviewer"');
-  }
-  if (
-    approvalMode === "reviewer" &&
-    (raw.autoAllow.fileActions !== undefined ||
-      raw.autoAllow.shellCommands !== undefined)
-  ) {
-    throw new Error(
-      "Remove fileActions and shellCommands before enabling reviewer approvals",
-    );
-  }
-  const fileActions = arrayOfStrings(
-    raw.autoAllow?.fileActions ?? [],
-    "autoAllow.fileActions",
-  );
-  if (!fileActions.every((action) => ["read", "edit"].includes(action))) {
-    throw new Error("Automatic file approvals support read and edit only");
-  }
-  const shellCommands = arrayOfStrings(
-    raw.autoAllow?.shellCommands ?? [],
-    "autoAllow.shellCommands",
-  );
-  if (shellCommands.some((command) => /[\r\n;&|<>\x60$]/.test(command))) {
-    throw new Error(
-      "Automatic shell approvals require literal commands without shell operators",
-    );
-  }
   const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
   return {
     projects: await Promise.all(projects.map((project) => realpath(project))),
     timeoutMs,
-    approvalMode,
-    fileActions: new Set(fileActions),
-    shellCommands: new Set(shellCommands),
     blockOnDeny: raw.blockOnDeny === true,
     showStatus: raw.showStatus === true,
     auditPath: join(stateHome, "opencode", "approval-review.jsonl"),
