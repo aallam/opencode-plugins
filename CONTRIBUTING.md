@@ -25,8 +25,8 @@ the [archive plugin's local setup](packages/archive/README.md#use-from-a-checkou
 
 ## Releasing
 
-The two npm packages version independently. Tags use `memory-v<version>` or
-`archive-v<version>`. Older `v<version>` tags belong to memory and remain in history.
+The npm packages version independently. Tags use `memory-v<version>`,
+`archive-v<version>`, or `approve-v<version>`. Older `v<version>` tags belong to memory and remain in history.
 Each tag after a package's initial setup stages one package through GitHub
 Actions. A maintainer approves the staged package with 2FA before it becomes public.
 
@@ -36,21 +36,21 @@ staged publishing with direct publishing disabled. npm requires a public
 repository for provenance.
 [Trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
-### First archive release
+### First release of a new package
 
-The `archive-v0.1.0` tag records the initial release without triggering
-`publish.yml`. npm requires the package to exist before it can have a trusted
+The `archive-v0.1.0` and `approve-v0.1.0` tags record initial releases
+without triggering `publish.yml`. npm requires the package to exist before it can have a trusted
 publisher. Check, pack, and stage the first release with an authenticated npm
 CLI:
 
 ```sh
-npm run check --workspace packages/archive
-npm pack --workspace packages/archive
-npm stage publish ./aallam-opencode-archive-0.1.0.tgz --access public
+npm run check --workspace packages/approve
+npm pack --workspace packages/approve
+npm stage publish ./aallam-opencode-approve-0.1.0.tgz --access public
 ```
 
 Staging a new package creates a public `0.0.0-stage` placeholder. After approving
-`0.1.0` with 2FA, configure the archive package's trusted publisher for later tags.
+`0.1.0` with 2FA, configure the package's trusted publisher for later tags.
 [Staged publishing](https://docs.npmjs.com/staged-publishing/)
 
 ### Subsequent releases

@@ -5,8 +5,10 @@ on:
     tags:
       - "memory-v*"
       - "archive-v*"
-      # The first archive release establishes the npm package and its trusted publisher.
+      - "approve-v*"
+      # First releases establish the npm packages and their trusted publishers.
       - "!archive-v0.1.0"
+      - "!approve-v0.1.0"
   workflow_dispatch:
     inputs:
       package:
@@ -16,6 +18,7 @@ on:
         options:
           - memory
           - archive
+          - approve
 
 permissions:
   contents: read
@@ -47,7 +50,7 @@ jobs:
             package="${GITHUB_REF_NAME%%-v*}"
           fi
           case "$package" in
-            memory|archive) ;;
+            memory|archive|approve) ;;
             *) echo "Unknown release package: $package" >&2; exit 1 ;;
           esac
 

@@ -1,0 +1,33 @@
+{
+  "name": "@aallam/opencode-approve",
+  "version": "0.1.0",
+  "description": "Configurable, model-assisted permission review for OpenCode v2",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aallam/opencode-plugins.git",
+    "directory": "packages/approve"
+  },
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "config.js",
+    "reviewer.js"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "npm test && npm pack --dry-run"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.4.5"
+  }
+}
