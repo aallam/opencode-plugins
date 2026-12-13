@@ -1,8 +1,9 @@
 # OpenCode Approval Review
 
-A configurable reviewer for OpenCode permission prompts, verified with v2.5.1.
-It reviews an action only when OpenCode would already ask you. A configured deny
-still wins.
+Let an AI reviewer handle selected OpenCode permission prompts. Choose which
+actions it can approve, which model reviews them, and which projects opt in.
+OpenCode applies its own allow and deny rules first. The plugin reviews supported
+actions that reach `ask`. Verified with OpenCode v2.5.1.
 
 See [how approval review fits into OpenCode’s permission flow](https://github.com/aallam/opencode-plugins/blob/main/packages/approve/ARCHITECTURE.md).
 
@@ -17,11 +18,13 @@ If you previously installed from a checkout, remove that checkout path from the
 
 ## Configure
 
-The plugin is inactive until you supply a configuration and opt in a project.
+Create `~/.config/opencode/approval-review.json` and add at least one absolute
+directory to `projects`. Keep this file outside your project. You can use
+`$XDG_CONFIG_HOME/opencode/approval-review.json` or set `OPENCODE_APPROVAL_CONFIG`
+to an absolute file path.
 
-Create `~/.config/opencode/approval-review.json` (honors `XDG_CONFIG_HOME`).
-Keep this file outside any project. The plugin also accepts an absolute
-`OPENCODE_APPROVAL_CONFIG` environment variable.
+This example uses D3 and lets it approve actions that meet the plugin's
+eligibility rules. Replace the project directory and endpoint with your own.
 
 ```json
 {
@@ -37,20 +40,83 @@ Keep this file outside any project. The plugin also accepts an absolute
 }
 ```
 
-Use the full endpoint URL and the model name your host exposes. For a service
-that issues short-lived bearer credentials, replace the `auth` object with
+Restart OpenCode and run `/approve status` in a session in the opted-in project.
+For this example, expect `Approval review · d3 · reviewer · on`.
+
+To answer requests the AI leaves at `ask`, set **Settings → Permissions** to
+**prompt** and start the terminal without `--auto`. OpenCode's built-in
+**Auto accept** answers ordinary permission prompts with **Allow once**.
+
+### Reviewer endpoints and credentials
+
+Use the full endpoint URL and the model name your host exposes. The example reads
+its credential from `SYSTEMONE_API_KEY`. For short-lived credentials, replace
+the `auth` object with
 `{ "type": "command", "argv": ["/absolute/path/to/token-helper", "token"] }`.
 The helper is invoked directly and must return only the token on stdout.
 By default either auth method sends an `Authorization: Bearer` header. Set
 `auth.header` to a custom name such as `X-API-Key` to send the token as that
-header's value. Omit `auth` for an endpoint that doesn't require it.
+header's value. For endpoints that accept unauthenticated requests, omit `auth`.
 
 For OpenAI or a compatible Chat Completions service, set `type` to
 `chat-completions`, point `endpoint` at its full `/v1/chat/completions` URL,
 and choose a chat model. Set the auth environment variable to match your
 provider. The chat adapter requests a small JSON decision in the reply.
 SystemOne instead receives a typed `choice` question and returns a decision in
-`answers.review.choice`. Restart OpenCode after saving the configuration.
+`answers.review.choice`. Restart OpenCode after changing the configuration.
+
+## Automatic approvals
+
+Both modes require the model to return `allow` and the action to meet the
+plugin's eligibility rules. The mode controls which actions the model can
+approve on your behalf.
+
+| `autoAllow.mode` | What the AI can approve | When to use it |
+| --- | --- | --- |
+| `reviewer` | Eligible reads, edits, and shell commands that OpenCode identifies in full. | You want the reviewer to approve routine actions without listing individual commands first. |
+| `allowlist` (default) | Eligible file actions named in `fileActions` and shell commands that exactly match `shellCommands`. | You want the reviewer to approve only the actions you have chosen in advance. |
+
+### Restrict automatic approvals with an allowlist
+
+With this allowlist, the model can approve eligible reads and the exact command
+`git status --short`. The model still checks whether the action fits your request.
+An `edit` or `git status` stays at `ask` even if the model returns `allow`.
+
+```json
+{
+  "autoAllow": {
+    "mode": "allowlist",
+    "fileActions": ["read"],
+    "shellCommands": ["git status --short"]
+  }
+}
+```
+
+Omitting both lists gives the reviewer no actions it can auto-approve in
+allowlist mode. To switch to reviewer mode, replace the entire `autoAllow`
+object with `{ "mode": "reviewer" }`. To always allow a known command without AI
+review, use an OpenCode permission rule.
+
+### Set review policy and handle prompts
+
+The built-in policy allows routine, authorized inspection, tests, and bounded
+local changes. It asks for confirmation on consequential or unclear operations,
+such as production mutations or an unverified data transfer. To add your own
+instructions, set `reviewer.policyFile` to the absolute path of a user-controlled
+Markdown file up to 16 KiB. The reviewer receives its contents as instructions.
+
+File approvals apply to the built-in `read` and `edit` tools for existing,
+non-sensitive paths. Reviewer mode scopes approvals to the current project.
+Requests OpenCode reports only as shell fragments stay at `ask`.
+
+- **`allow`** approves the current request if the action is eligible. OpenCode
+  can still require human approval under managed policy.
+- **`ask`** leaves OpenCode's prompt in place. Unsupported actions, ambiguous
+  requests, and reviewer failures also leave the prompt in place.
+- **`deny`** leaves the prompt in place by default. Set `"blockOnDeny": true` to
+  block actions the model denies, including reviewed actions outside the allowlist.
+
+Set top-level `"mode": "off"` and restart OpenCode to disable review globally.
 
 ## Choose a reviewer for a project
 
@@ -99,52 +165,14 @@ as `AI approval · d3 · on`. It refreshes when you switch sessions or use
 `AI approval · unavailable`. The indicator is hidden by default. Omit the
 option or set it to `false` to hide it again.
 
-## Automatic approvals
-
-Review applies in opted-in projects. Set `"mode": "off"` to disable it.
-
-Set `"autoAllow": { "mode": "reviewer" }` to let the model approve eligible
-requests. The built-in policy allows routine, authorized inspection, tests, and
-bounded local changes. It asks for confirmation on consequential or unclear
-operations, such as production mutations or an unverified data transfer.
-
-Set `reviewer.policyFile` to the absolute path of a user-controlled Markdown file
-(up to 16 KiB) to supply your own decision policy. Its contents are sent to the
-reviewer as instructions. Keep tenant-specific rules in your local file.
-
-In reviewer mode, file approvals are scoped to the current project. Shell
-approvals require OpenCode to identify the complete command. A request reported
-only as fragments stays at `ask`.
-
-The default `"allowlist"` mode uses explicit file actions and literal shell
-commands. To switch an existing configuration to reviewer mode, replace its
-entire `autoAllow` object. An allowlist looks like this:
-
-```json
-{
-  "autoAllow": {
-    "fileActions": ["read"],
-    "shellCommands": ["git status --short"]
-  }
-}
-```
-
-File approvals support `read` and `edit` for existing, non-sensitive paths
-inside an opted-in project and apply to the corresponding built-in tool.
-Unrecognized actions, ambiguous requests, and reviewer failures leave OpenCode's
-prompt in place.
-
-A model `deny` also leaves the prompt in place by default. Set
-`"blockOnDeny": true` if you want a model denial to block the action. The plugin never creates an **Allow always** rule. Run OpenCode
-without `--auto` if you want its native prompt to wait for you.
-
 ## Review data
 
 Only top-level sessions in opted-in local projects are reviewed. The plugin
-sends the latest bounded user text, permission resources, and the proposed
-command for shell requests. Reviewer-mode edits include the size of the change
-and whether it applies to every match. Tool output, assistant messages, file
-contents, and attachments stay out of the request.
+sends recent user messages within length limits and the resources involved in
+the permission request. Shell reviews include the command and working directory.
+Reviewer-mode edits include the size of the change and whether it applies to
+every match. Tool output, assistant messages, file contents, and attachments
+stay out of the request.
 It skips recognized secret patterns, but text and command arguments may still
 contain sensitive data. Use a reviewer approved for the opted-in project.
 
