@@ -375,6 +375,7 @@ test("uses the deepest project reviewer without inheriting the default credentia
         auth: { type: "env", name: "FIXTURE_DEFAULT_KEY" },
       },
       autoAllow: { mode: "reviewer" },
+      showStatus: true,
       projectOverrides: {
         [project]: { reviewer: { ...reviewer, model: "parent-fixture" } },
         [nested]: {
@@ -396,6 +397,11 @@ test("uses the deepest project reviewer without inheriting the default credentia
   const [call] = openai.calls;
   assert.equal(call.path, "/v1/chat/completions");
   assert.equal(call.body.model, "openai-fixture");
+  assert.deepEqual(await f.sessionReview("status"), {
+    status: "on",
+    model: "openai-fixture",
+    showStatus: true,
+  });
   assert.equal(call.headers.authorization, undefined);
   assert.ok(!call.body.messages[0].content.includes(defaultPolicy));
   await f.audit();
@@ -477,22 +483,35 @@ test("rejects a removed shadow setting instead of enabling approvals", async (t)
 
 test("pauses and resumes review for a single session", async (t) => {
   const f = await fixture(t);
-  assert.deepEqual(await f.sessionReview("status"), { status: "on" });
-  assert.deepEqual(await f.sessionReview("off"), { status: "off" });
-  assert.deepEqual(await f.sessionReview("status"), { status: "off" });
+  assert.deepEqual(await f.sessionReview("status"), {
+    status: "on",
+    model: "fixture",
+  });
+  assert.deepEqual(await f.sessionReview("off"), {
+    status: "off",
+    model: "fixture",
+  });
+  assert.deepEqual(await f.sessionReview("status"), {
+    status: "off",
+    model: "fixture",
+  });
   assert.equal((await f.evaluate()).effect, "ask");
   assert.equal(f.calls.length, 0);
   assert.equal((await f.audit()).outcome, "session-paused");
 
   assert.deepEqual(await f.sessionReview("status", "another-session"), {
     status: "on",
+    model: "fixture",
   });
   assert.equal(
     (await f.evaluate("read", ["readme.txt"], { sessionID: "another-session" }))
       .effect,
     "allow",
   );
-  assert.deepEqual(await f.sessionReview("on"), { status: "on" });
+  assert.deepEqual(await f.sessionReview("on"), {
+    status: "on",
+    model: "fixture",
+  });
   assert.equal((await f.evaluate()).effect, "allow");
   assert.equal(f.calls.length, 2);
 });
@@ -502,7 +521,10 @@ test("pausing during model review preserves the pending permission prompt", asyn
   const f = await fixture(t, { respond: response.resolve });
   const permission = f.evaluate();
   const res = await response.promise;
-  assert.deepEqual(await f.sessionReview("off"), { status: "off" });
+  assert.deepEqual(await f.sessionReview("off"), {
+    status: "off",
+    model: "fixture",
+  });
   answer(res, "allow");
   assert.equal((await permission).effect, "ask");
   assert.equal((await f.audit()).outcome, "session-paused");

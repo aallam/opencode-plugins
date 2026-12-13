@@ -16,7 +16,11 @@ export const ApprovalReview = Rpc.define({
       },
       output: {
         type: "object",
-        properties: { status: { enum: ["on", "off", "unavailable"] } },
+        properties: {
+          status: { enum: ["on", "off", "unavailable"] },
+          model: { type: "string", minLength: 1 },
+          showStatus: { type: "boolean" },
+        },
         required: ["status"],
         additionalProperties: false,
       },

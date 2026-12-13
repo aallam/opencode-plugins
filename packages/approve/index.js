@@ -179,35 +179,39 @@ export default Plugin.define({
       config?.projects
         .filter((root) => within(root, directory))
         .sort((left, right) => right.length - left.length)[0];
+    const reviewer = project
+      ? (config.projectOverrides.find((override) =>
+          within(override.directory, directory),
+        )?.reviewer ?? config.reviewer)
+      : undefined;
+    const display = config?.showStatus ? { showStatus: true } : {};
 
     const rpc = await context.rpc.register(ApprovalReview, {
       async sessionReview({ sessionID, command }, { signal }) {
         if (
-          !project ||
+          !reviewer ||
           !(await isLocalSession(context, directory, sessionID, signal))
         ) {
-          return { status: "unavailable" };
+          return { status: "unavailable", ...display };
         }
         const key = pauseKey(sessionID);
+        const info = { model: reviewer.model, ...display };
         if (command === "off") {
           await context.storage.set(key, true);
-          return { status: "off" };
+          return { status: "off", ...info };
         }
         if (command === "on") {
           await context.storage.remove(key);
-          return { status: "on" };
+          return { status: "on", ...info };
         }
         return {
           status: (await context.storage.get(key)) === true ? "off" : "on",
+          ...info,
         };
       },
     });
     if (!project) return () => rpc.dispose();
 
-    const reviewer =
-      config.projectOverrides.find((override) =>
-        within(override.directory, directory),
-      )?.reviewer ?? config.reviewer;
     let reviewRoot = project;
     if (config.approvalMode === "reviewer") {
       const workspace = context.location.project?.directory;

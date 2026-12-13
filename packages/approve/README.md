@@ -87,6 +87,17 @@ sessions use their own settings. The project still needs to be opted in through
 When review is off, OpenCode handles permissions directly. The terminal's
 `session.permissions` setting still determines how it handles ordinary prompts.
 
+### Show review status below the input box
+
+Set `"showStatus": true` at the top level of `approval-review.json` and restart
+OpenCode.
+
+The prompt footer shows the current session’s reviewer model and status, such
+as `AI approval · d3 · on`. It refreshes when you switch sessions or use
+`/approve on` or `/approve off`. Sessions outside opted-in projects show
+`AI approval · unavailable`. The indicator is hidden by default. Omit the
+option or set it to `false` to hide it again.
+
 ## Automatic approvals
 
 Review applies in opted-in projects. Set `"mode": "off"` to disable it.

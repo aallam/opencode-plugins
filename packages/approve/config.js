@@ -105,6 +105,7 @@ export async function loadConfig(env = process.env) {
     fileActions: new Set(fileActions),
     shellCommands: new Set(shellCommands),
     blockOnDeny: raw.blockOnDeny === true,
+    showStatus: raw.showStatus === true,
     auditPath: join(stateHome, "opencode", "approval-review.jsonl"),
     reviewer: await loadReviewer(raw.reviewer),
     projectOverrides: await loadProjectOverrides(raw.projectOverrides),
