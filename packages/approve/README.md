@@ -4,6 +4,8 @@ A configurable reviewer for OpenCode permission prompts, verified with v2.5.1.
 It reviews an action only when OpenCode would already ask you. A configured deny
 still wins.
 
+See [how approval review fits into OpenCode’s permission flow](https://github.com/aallam/opencode-plugins/blob/main/packages/approve/ARCHITECTURE.md).
+
 ## Install
 
 ```sh
@@ -48,6 +50,17 @@ and choose a chat model. Set the auth environment variable to match your
 provider. The chat adapter requests a small JSON decision in the reply.
 SystemOne instead receives a typed `choice` question and returns a decision in
 `answers.review.choice`. Restart OpenCode after saving the configuration.
+
+## Control review in a session
+
+In the OpenCode terminal, use `/approve off` to stop model review for the current
+session. Use `/approve on` to resume it and `/approve status` (or `/approve`) to
+check its setting. The choice is saved for that session across restarts. Other
+sessions use their own settings. The project still needs to be opted in through
+`approval-review.json`.
+
+When review is off, OpenCode handles permissions directly. The terminal's
+`session.permissions` setting still determines how it handles ordinary prompts.
 
 ## Automatic approvals
 

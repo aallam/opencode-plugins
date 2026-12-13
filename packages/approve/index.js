@@ -3,6 +3,7 @@ import { appendFile, mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { loadConfig, within } from "./config.js";
 import { review } from "./reviewer.js";
+import { ApprovalReview } from "./rpc.js";
 
 const supportedActions = new Set(["read", "edit", "shell"]);
 const maxUserChars = 4000;
@@ -137,20 +138,57 @@ async function bounded(signal, work) {
   }
 }
 
+function pauseKey(sessionID) {
+  return `review-paused/${sessionID}`;
+}
+
+async function isLocalSession(context, directory, sessionID, signal) {
+  const session = await context.session.get({ sessionID }, { signal });
+  const sessionDirectory = session?.location?.directory;
+  if (!sessionDirectory || session.parentID || session.location.workspaceID)
+    return false;
+  return (
+    (await realpath(sessionDirectory).catch(() => undefined)) === directory
+  );
+}
+
 export default Plugin.define({
   id: "opencode-approve",
   async setup(context) {
     const config = await loadConfig();
-    if (!config || !context.location || context.location.workspaceID) return;
-    const directory = await realpath(context.location.directory).catch(
-      () => undefined,
-    );
+    const directory =
+      context.location && !context.location.workspaceID
+        ? await realpath(context.location.directory).catch(() => undefined)
+        : undefined;
     const project =
       directory &&
-      config.projects
+      config?.projects
         .filter((root) => within(root, directory))
         .sort((left, right) => right.length - left.length)[0];
-    if (!project) return;
+
+    const rpc = await context.rpc.register(ApprovalReview, {
+      async sessionReview({ sessionID, command }, { signal }) {
+        if (
+          !project ||
+          !(await isLocalSession(context, directory, sessionID, signal))
+        ) {
+          return { status: "unavailable" };
+        }
+        const key = pauseKey(sessionID);
+        if (command === "off") {
+          await context.storage.set(key, true);
+          return { status: "off" };
+        }
+        if (command === "on") {
+          await context.storage.remove(key);
+          return { status: "on" };
+        }
+        return {
+          status: (await context.storage.get(key)) === true ? "off" : "on",
+        };
+      },
+    });
+    if (!project) return () => rpc.dispose();
 
     let inFlight = 0;
     const registration = await context.permission.hook(
@@ -171,18 +209,18 @@ export default Plugin.define({
         let outcome = "insufficient-context";
         try {
           const result = await bounded(signal, async () => {
-            const id = { sessionID: event.sessionID };
-            const session = await context.session.get(id, { signal });
-            if (!session || session.parentID || session.location?.workspaceID)
+            const { sessionID } = event;
+            if (!(await isLocalSession(context, directory, sessionID, signal)))
               return;
-            const sessionDirectory = session.location?.directory;
-            if (
-              !sessionDirectory ||
-              (await realpath(sessionDirectory).catch(() => undefined)) !==
-                directory
-            )
+            const key = pauseKey(sessionID);
+            if ((await context.storage.get(key)) === true) {
+              outcome = "session-paused";
               return;
-            const messages = await context.session.context(id, { signal });
+            }
+            const messages = await context.session.context(
+              { sessionID },
+              { signal },
+            );
             const user = lastUserMessages(messages);
             if (!user) return;
             const scope = await evaluateEligibility(
@@ -193,22 +231,25 @@ export default Plugin.define({
               config,
             );
             if (!scope) return;
-            return {
-              eligible: scope.eligible,
-              decision: await review(
-                config.reviewer,
-                {
-                  userRequests: user,
-                  action: event.action,
-                  resources: event.resources,
-                  ...scope.details,
-                },
-                signal,
-              ),
-            };
+            const decision = await review(
+              config.reviewer,
+              {
+                userRequests: user,
+                action: event.action,
+                resources: event.resources,
+                ...scope.details,
+              },
+              signal,
+            );
+            const paused = (await context.storage.get(key)) === true;
+            return { eligible: scope.eligible, decision, paused };
           });
           if (result) {
             decision = result.decision;
+            if (result.paused) {
+              outcome = "session-paused";
+              return;
+            }
             outcome = "reviewed";
             if (decision === "allow" && result.eligible) event.effect = "allow";
             if (decision === "deny" && config.blockOnDeny) {
@@ -230,6 +271,9 @@ export default Plugin.define({
         }
       },
     );
-    return () => registration.dispose();
+    return async () => {
+      await registration.dispose();
+      await rpc.dispose();
+    };
   },
 });

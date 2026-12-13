@@ -15,6 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import plugin from "../index.js";
 import { review } from "../reviewer.js";
+import { ApprovalReview } from "../rpc.js";
 
 const source = { type: "tool", messageID: "assistant", id: "call" };
 const shellMessages = (command, extra = {}) => [
@@ -117,7 +118,9 @@ async function fixture(t, options = {}) {
     }),
   );
   let hook;
+  let sessionReview;
   let messages;
+  const settings = new Map();
   const dispose = await plugin.setup({
     location: { directory: options.outside ? root : project },
     options: { reviewer: { endpoint: "https://ignored.invalid" } },
@@ -127,6 +130,18 @@ async function fixture(t, options = {}) {
         hook = callback;
         return { dispose() {} };
       },
+    },
+    rpc: {
+      register: async (definition, handlers) => {
+        assert.equal(definition, ApprovalReview);
+        sessionReview = handlers.sessionReview;
+        return { dispose() {} };
+      },
+    },
+    storage: {
+      get: async (key) => settings.get(key),
+      set: async (key, value) => settings.set(key, value),
+      remove: async (key) => settings.delete(key),
     },
     session: {
       get: async () => ({
@@ -144,6 +159,12 @@ async function fixture(t, options = {}) {
     secret,
     outside,
     link: join(project, "outside-link"),
+    async sessionReview(command, sessionID = "session") {
+      return sessionReview(
+        { sessionID, command },
+        { signal: AbortSignal.timeout(2000) },
+      );
+    },
     setMessages(value) {
       messages = value;
     },
@@ -268,12 +289,14 @@ test("blocks a model denial when explicitly enabled", async (t) => {
 test("does not register outside opted-in projects", async (t) => {
   const f = await fixture(t, { outside: true });
   assert.equal(f.enabled, false);
+  assert.deepEqual(await f.sessionReview("on"), { status: "unavailable" });
   assert.equal(f.calls.length, 0);
 });
 
 test("off disables review for opted-in projects", async (t) => {
   const f = await fixture(t, { config: { mode: "off" } });
   assert.equal(f.enabled, false);
+  assert.deepEqual(await f.sessionReview("on"), { status: "unavailable" });
 });
 
 test("rejects a removed shadow setting instead of enabling approvals", async (t) => {
@@ -281,6 +304,39 @@ test("rejects a removed shadow setting instead of enabling approvals", async (t)
     fixture(t, { config: { mode: "shadow" } }),
     /Approval review mode must be "enforce" or "off"/,
   );
+});
+
+test("pauses and resumes review for a single session", async (t) => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.sessionReview("status"), { status: "on" });
+  assert.deepEqual(await f.sessionReview("off"), { status: "off" });
+  assert.deepEqual(await f.sessionReview("status"), { status: "off" });
+  assert.equal((await f.evaluate()).effect, "ask");
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.audit()).outcome, "session-paused");
+
+  assert.deepEqual(await f.sessionReview("status", "another-session"), {
+    status: "on",
+  });
+  assert.equal(
+    (await f.evaluate("read", ["readme.txt"], { sessionID: "another-session" }))
+      .effect,
+    "allow",
+  );
+  assert.deepEqual(await f.sessionReview("on"), { status: "on" });
+  assert.equal((await f.evaluate()).effect, "allow");
+  assert.equal(f.calls.length, 2);
+});
+
+test("pausing during model review preserves the pending permission prompt", async (t) => {
+  const response = Promise.withResolvers();
+  const f = await fixture(t, { respond: response.resolve });
+  const permission = f.evaluate();
+  const res = await response.promise;
+  assert.deepEqual(await f.sessionReview("off"), { status: "off" });
+  answer(res, "allow");
+  assert.equal((await permission).effect, "ask");
+  assert.equal((await f.audit()).outcome, "session-paused");
 });
 
 test("a timeout leaves the native prompt in place", async (t) => {
@@ -332,6 +388,7 @@ test("invalid responses leave the native prompt in place", async (t) => {
 
 test("keeps subagent requests at the native prompt", async (t) => {
   const f = await fixture(t, { child: true });
+  assert.deepEqual(await f.sessionReview("on"), { status: "unavailable" });
   assert.equal((await f.evaluate()).effect, "ask");
   assert.equal(f.calls.length, 0);
   await f.audit();
