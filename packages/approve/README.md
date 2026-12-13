@@ -80,8 +80,9 @@ supplies its own full reviewer settings, including any credentials or policy fil
 
 In the OpenCode terminal, use `/approve off` to stop model review for the current
 session. Use `/approve on` to resume it and `/approve status` (or `/approve`) to
-check its setting. The choice is saved for that session across restarts. Other
-sessions use their own settings. The project still needs to be opted in through
+see the effective reviewer, approval mode, and session status. When review is
+unavailable, the status explains the reason. The on/off choice is saved per
+session across restarts. The project still needs to be opted in through
 `approval-review.json`.
 
 When review is off, OpenCode handles permissions directly. The terminal's

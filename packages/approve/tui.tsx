@@ -2,6 +2,17 @@ import { Plugin } from "@opencode/plugin/tui";
 import { createResource, createSignal, Show } from "solid-js";
 import { ApprovalReview } from "./rpc.js";
 
+const unavailableMessages = {
+  "missing-config":
+    "Create an approval-review.json reviewer configuration and restart OpenCode.",
+  "globally-disabled":
+    "Approval review is disabled globally. Set mode to enforce in approval-review.json and restart OpenCode.",
+  "project-not-opted-in":
+    "This project is outside the approval scope. Add its directory to projects in approval-review.json and restart OpenCode.",
+  "unsupported-session":
+    "Approval review is available only in top-level local sessions.",
+};
+
 export default Plugin.define({
   id: "opencode-approve-tui",
   setup(context) {
@@ -40,12 +51,18 @@ export default Plugin.define({
             }
 
             try {
-              const { status } = await sessionReview(route.sessionID, command);
+              const { status, reason, model, approvalMode } = await sessionReview(
+                route.sessionID,
+                command,
+              );
               context.ui.toast.show({
                 message:
                   status === "unavailable"
-                    ? "Approval review is unavailable in this session. Check your reviewer config and project opt-in."
-                    : `Approval review is ${status} for this session.`,
+                    ? ((reason && unavailableMessages[reason]) ??
+                      "Approval review is unavailable in this session.")
+                    : ["Approval review", model, approvalMode, status]
+                        .filter(Boolean)
+                        .join(" · "),
               });
             } catch {
               context.ui.toast.show({

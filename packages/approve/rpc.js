@@ -18,7 +18,16 @@ export const ApprovalReview = Rpc.define({
         type: "object",
         properties: {
           status: { enum: ["on", "off", "unavailable"] },
+          reason: {
+            enum: [
+              "missing-config",
+              "globally-disabled",
+              "project-not-opted-in",
+              "unsupported-session",
+            ],
+          },
           model: { type: "string", minLength: 1 },
+          approvalMode: { enum: ["allowlist", "reviewer"] },
           showStatus: { type: "boolean" },
         },
         required: ["status"],

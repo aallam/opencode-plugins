@@ -111,20 +111,22 @@ async function fixture(t, options = {}) {
     }
     await rm(root, { recursive: true, force: true });
   });
-  await writeFile(
-    path,
-    JSON.stringify({
-      projects: [project],
-      reviewer,
-      autoAllow: {
-        fileActions: ["read"],
-        shellCommands: ["git status --short"],
-      },
-      ...(typeof options.config === "function"
-        ? options.config({ project, nested, reviewer })
-        : options.config),
-    }),
-  );
+  if (!options.missingConfig) {
+    await writeFile(
+      path,
+      JSON.stringify({
+        projects: [project],
+        reviewer,
+        autoAllow: {
+          fileActions: ["read"],
+          shellCommands: ["git status --short"],
+        },
+        ...(typeof options.config === "function"
+          ? options.config({ project, nested, reviewer })
+          : options.config),
+      }),
+    );
+  }
   let hook;
   let sessionReview;
   let messages;
@@ -400,6 +402,7 @@ test("uses the deepest project reviewer without inheriting the default credentia
   assert.deepEqual(await f.sessionReview("status"), {
     status: "on",
     model: "openai-fixture",
+    approvalMode: "reviewer",
     showStatus: true,
   });
   assert.equal(call.headers.authorization, undefined);
@@ -464,14 +467,29 @@ test("blocks a model denial when explicitly enabled", async (t) => {
 test("does not register outside opted-in projects", async (t) => {
   const f = await fixture(t, { outside: true });
   assert.equal(f.enabled, false);
-  assert.deepEqual(await f.sessionReview("on"), { status: "unavailable" });
+  assert.deepEqual(await f.sessionReview("on"), {
+    status: "unavailable",
+    reason: "project-not-opted-in",
+  });
   assert.equal(f.calls.length, 0);
 });
 
 test("off disables review for opted-in projects", async (t) => {
   const f = await fixture(t, { config: { mode: "off" } });
   assert.equal(f.enabled, false);
-  assert.deepEqual(await f.sessionReview("on"), { status: "unavailable" });
+  assert.deepEqual(await f.sessionReview("on"), {
+    status: "unavailable",
+    reason: "globally-disabled",
+  });
+});
+
+test("reports a missing approval configuration", async (t) => {
+  const f = await fixture(t, { missingConfig: true });
+  assert.equal(f.enabled, false);
+  assert.deepEqual(await f.sessionReview("status"), {
+    status: "unavailable",
+    reason: "missing-config",
+  });
 });
 
 test("rejects a removed shadow setting instead of enabling approvals", async (t) => {
@@ -486,14 +504,17 @@ test("pauses and resumes review for a single session", async (t) => {
   assert.deepEqual(await f.sessionReview("status"), {
     status: "on",
     model: "fixture",
+    approvalMode: "allowlist",
   });
   assert.deepEqual(await f.sessionReview("off"), {
     status: "off",
     model: "fixture",
+    approvalMode: "allowlist",
   });
   assert.deepEqual(await f.sessionReview("status"), {
     status: "off",
     model: "fixture",
+    approvalMode: "allowlist",
   });
   assert.equal((await f.evaluate()).effect, "ask");
   assert.equal(f.calls.length, 0);
@@ -502,6 +523,7 @@ test("pauses and resumes review for a single session", async (t) => {
   assert.deepEqual(await f.sessionReview("status", "another-session"), {
     status: "on",
     model: "fixture",
+    approvalMode: "allowlist",
   });
   assert.equal(
     (await f.evaluate("read", ["readme.txt"], { sessionID: "another-session" }))
@@ -511,6 +533,7 @@ test("pauses and resumes review for a single session", async (t) => {
   assert.deepEqual(await f.sessionReview("on"), {
     status: "on",
     model: "fixture",
+    approvalMode: "allowlist",
   });
   assert.equal((await f.evaluate()).effect, "allow");
   assert.equal(f.calls.length, 2);
@@ -524,6 +547,7 @@ test("pausing during model review preserves the pending permission prompt", asyn
   assert.deepEqual(await f.sessionReview("off"), {
     status: "off",
     model: "fixture",
+    approvalMode: "allowlist",
   });
   answer(res, "allow");
   assert.equal((await permission).effect, "ask");
@@ -579,7 +603,10 @@ test("invalid responses leave the native prompt in place", async (t) => {
 
 test("keeps subagent requests at the native prompt", async (t) => {
   const f = await fixture(t, { child: true });
-  assert.deepEqual(await f.sessionReview("on"), { status: "unavailable" });
+  assert.deepEqual(await f.sessionReview("on"), {
+    status: "unavailable",
+    reason: "unsupported-session",
+  });
   assert.equal((await f.evaluate()).effect, "ask");
   assert.equal(f.calls.length, 0);
   await f.audit();

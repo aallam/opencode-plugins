@@ -169,7 +169,8 @@ async function isLocalSession(context, directory, sessionID, signal) {
 export default Plugin.define({
   id: "opencode-approve",
   async setup(context) {
-    const config = await loadConfig();
+    const loaded = await loadConfig();
+    const config = loaded?.mode === "off" ? undefined : loaded;
     const directory =
       context.location && !context.location.workspaceID
         ? await realpath(context.location.directory).catch(() => undefined)
@@ -188,14 +189,25 @@ export default Plugin.define({
 
     const rpc = await context.rpc.register(ApprovalReview, {
       async sessionReview({ sessionID, command }, { signal }) {
-        if (
-          !reviewer ||
-          !(await isLocalSession(context, directory, sessionID, signal))
-        ) {
-          return { status: "unavailable", ...display };
+        if (!config) {
+          return {
+            status: "unavailable",
+            reason: loaded ? "globally-disabled" : "missing-config",
+          };
+        }
+        if (!reviewer) {
+          const reason = directory ? "project-not-opted-in" : "unsupported-session";
+          return { status: "unavailable", reason, ...display };
+        }
+        if (!(await isLocalSession(context, directory, sessionID, signal))) {
+          return { status: "unavailable", reason: "unsupported-session", ...display };
         }
         const key = pauseKey(sessionID);
-        const info = { model: reviewer.model, ...display };
+        const info = {
+          model: reviewer.model,
+          approvalMode: config.approvalMode,
+          ...display,
+        };
         if (command === "off") {
           await context.storage.set(key, true);
           return { status: "off", ...info };

@@ -39,7 +39,7 @@ export function within(root, target) {
   return !isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`);
 }
 
-/** Loads an opt-in policy from user-owned configuration, never project plugin options. */
+/** Loads the user-owned policy, a disabled marker, or undefined for a missing file. */
 export async function loadConfig(env = process.env) {
   const configHome = env.XDG_CONFIG_HOME || join(homedir(), ".config");
   const path =
@@ -56,7 +56,7 @@ export async function loadConfig(env = process.env) {
     throw error;
   }
   const mode = raw?.mode ?? "enforce";
-  if (mode === "off") return;
+  if (mode === "off") return { mode };
   if (mode !== "enforce")
     throw new Error('Approval review mode must be "enforce" or "off"');
   const projects = arrayOfStrings(raw?.projects, "projects");
