@@ -44,6 +44,11 @@ writes to OpenCode, Claude or Codex stores, and it never sends content to a netw
 The derived index lives at `~/.cache/opencode-memory/index.db`. Source files remain the truth. Set
 `XDG_CACHE_HOME` or `storePath` to move the index.
 
+Each OpenCode process runs database work on a worker thread per index path. Locations sharing an
+index must use the same source paths and indexing settings. Use a separate `storePath` for locations
+that need different sources. A memory request can time out while SQLite is still finishing its
+operation. OpenCode can continue handling other requests during that wait.
+
 ## Install
 
 OpenCode v2 only:

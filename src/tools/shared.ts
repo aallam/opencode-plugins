@@ -1,3 +1,4 @@
+import type { Info, ToolContext } from "@opencode/plugin/promise/tool";
 import type { Writer } from "../index/writer";
 import type { Store } from "../index/store";
 import type { Options } from "../options";
@@ -15,6 +16,14 @@ export interface ToolDeps {
   index?: () => { ready: boolean; indexing: boolean; lastScanAt?: number };
   isChildSession: (sessionID: string) => Promise<boolean>;
 }
+
+/** The session data a memory tool needs when running outside OpenCode's thread. */
+export type MemoryToolContext = Pick<ToolContext, "sessionID" | "signal">;
+
+/** Tool metadata and an implementation that needs only the memory context. */
+export type MemoryTool = Omit<Info, "execute"> & {
+  execute(input: unknown, context: MemoryToolContext): Promise<ToolResult>;
+};
 
 /** A tool result whose content is bounded JSON. */
 export interface ToolResult {

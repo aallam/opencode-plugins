@@ -13,10 +13,10 @@ import {
   projectPredicate,
   rejectChildSession,
   requireStore,
+  type MemoryTool,
   type ToolDeps,
   type ToolResult,
 } from "./shared";
-import type { Info } from "@opencode/plugin/promise/tool";
 import type { SqlValue } from "../runtime/sqlite";
 
 const DESCRIPTION =
@@ -59,7 +59,7 @@ interface LiveChild {
 }
 
 /** Creates the `memory_sessions` tool. */
-export function memorySessionsTool(deps: ToolDeps): Info {
+export function memorySessionsTool(deps: ToolDeps): MemoryTool {
   return {
     name: "memory_sessions",
     description: DESCRIPTION,

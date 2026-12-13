@@ -1,13 +1,20 @@
 import { boundResult } from "../bounded";
 import { sourcesInput } from "./schemas";
-import { fail, ok, parseJson, rejectChildSession, type ToolDeps, type ToolResult } from "./shared";
-import type { Info } from "@opencode/plugin/promise/tool";
+import {
+  fail,
+  ok,
+  parseJson,
+  rejectChildSession,
+  type MemoryTool,
+  type ToolDeps,
+  type ToolResult,
+} from "./shared";
 
 const DESCRIPTION =
   "Report index metadata: store path, schema version, writer state, per-source checkpoints and counts. The default omits verbose checkpoints. Never returns source content.";
 
 /** Creates the `memory_sources` tool. */
-export function memorySourcesTool(deps: ToolDeps): Info {
+export function memorySourcesTool(deps: ToolDeps): MemoryTool {
   return {
     name: "memory_sources",
     description: DESCRIPTION,
