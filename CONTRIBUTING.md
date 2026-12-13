@@ -2,116 +2,81 @@
 
 ## Development
 
-Requirements:
-
-- Node.js 22.5 or newer.
-- npm with the committed `package-lock.json`.
-
-Install dependencies:
+Use Node.js 22.5 or newer and install from the repository root:
 
 ```sh
 npm ci
-```
-
-Useful commands:
-
-```sh
-npm run format
-npm run format:check
-npm run lint
-npm run typecheck
-npm test
-npm run build
-```
-
-Run the full local check before opening a pull request or publishing:
-
-```sh
 npm run check
 ```
 
-The performance smoke test is opt-in:
+To run a package's checks on its own, use `npm run check --workspace packages/memory`
+or `npm run check --workspace packages/archive`. The memory workspace also provides
+`format`, `format:check`, `lint`, `typecheck`, `test`, and `build`.
+
+The memory performance smoke test is opt-in:
 
 ```sh
+cd packages/memory
 PERF=1 npx vitest run test/perf.test.ts
 ```
 
-The standalone OpenCode end-to-end harness is documented in
-[`test/e2e/README.md`](test/e2e/README.md).
+See the [memory OpenCode smoke test](packages/memory/test/e2e/README.md) and
+the [archive plugin's local setup](packages/archive/README.md#use-from-a-checkout).
 
 ## Releasing
 
-Releases use staged publishing through GitHub Actions and npm trusted publishing. A `v*` tag stages
-the package; a maintainer reviews and approves it with 2FA before it becomes public.
+The two npm packages version independently. Tags use `memory-v<version>` or
+`archive-v<version>`. Older `v<version>` tags belong to memory and remain in history.
+Each tag after a package's initial setup stages one package through GitHub
+Actions. A maintainer approves the staged package with 2FA before it becomes public.
 
-### Prerequisites
+Configure npm trusted publishing separately for each package. Use repository
+`aallam/opencode-plugins`, workflow `publish.yml`, and environment `npm`. Use
+staged publishing with direct publishing disabled. npm requires a public
+repository for provenance.
+[Trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
-- npm CLI 11.15.0 or newer for local `npm stage` commands.
-- Node.js 22.14.0 or newer for staged publishing.
-- 2FA enabled on the npm account.
-- The npm trusted publisher configured for repository `aallam/opencode-memory`, workflow
-  `publish.yml`, and environment `npm`.
-- **Allow npm publish** disabled. `npm stage publish` is always allowed; direct publishing is not.
-- The GitHub repository must be public for provenance.
+### First archive release
 
-### Release flow
+The `archive-v0.1.0` tag records the initial release without triggering
+`publish.yml`. npm requires the package to exist before it can have a trusted
+publisher. Check, pack, and stage the first release with an authenticated npm
+CLI:
 
-1. Run the full check:
+```sh
+npm run check --workspace packages/archive
+npm pack --workspace packages/archive
+npm stage publish ./aallam-opencode-archive-0.1.0.tgz --access public
+```
 
-   ```sh
-   npm run check
-   ```
+Staging a new package creates a public `0.0.0-stage` placeholder. After approving
+`0.1.0` with 2FA, configure the archive package's trusted publisher for later tags.
+[Staged publishing](https://docs.npmjs.com/staged-publishing/)
 
-2. Bump the version:
+### Subsequent releases
 
-   ```sh
-   npm version patch
-   ```
+For an existing package, update its version from the repository root. For example:
 
-   Use `minor` or `major` when appropriate.
+```sh
+npm run check --workspace packages/memory
+npm version patch --workspace packages/memory --no-git-tag-version
+```
 
-3. Push the commit and tag:
+Commit the package manifest and root lockfile, then tag that commit with the
+matching package prefix and version, for example `memory-v0.1.7`. Push the commit
+and its tag. The workflow verifies the version, checks the selected package, and
+stages it on npm.
 
-   ```sh
-   git push --follow-tags
-   ```
+Review and approve the staged version with npm CLI 11.15.0 or newer on Node.js
+22.14.0 or newer, or use the **Staged Packages** tab on npmjs.com:
 
-4. The `publish` workflow runs `npm ci`, `npm run check`, verifies that the tag matches
-   `package.json`, and runs `npm stage publish --access public --provenance`.
+```sh
+npm stage list @aallam/opencode-memory
+npm stage view <stage-id>
+npm stage download <stage-id>
+npm stage approve <stage-id>
+npm view @aallam/opencode-memory version
+```
 
-5. Review and approve the staged version:
-
-   ```sh
-   npm stage list @aallam/opencode-memory
-   npm stage view <stage-id>
-   npm stage download <stage-id>
-   npm stage approve <stage-id>
-   ```
-
-   Approval requires 2FA. You can also approve from the **Staged Packages** tab on npmjs.com.
-
-6. Confirm the release:
-
-   ```sh
-   npm view @aallam/opencode-memory version
-   ```
-
-### Troubleshooting
-
-**`npm error You cannot publish over the previously published versions: X.Y.Z`**
-
-The version already exists on npm. Bump to a new version and tag it.
-
-**`409 Conflict` when approving**
-
-npm's automated review has not finished. Wait a few minutes and retry the same `npm stage approve`
-command. Do not stage the same version again.
-
-**`npm stage publish` is not recognized**
-
-Upgrade the npm CLI to 11.15.0 or newer.
-
-**The trusted publisher is still pending validation**
-
-A successful staged release through the trusted publisher validates the configuration. Check the
-package settings on npmjs.com for the current status.
+If approval returns `409 Conflict` while automated review is pending, wait and
+retry approval for the same stage ID.

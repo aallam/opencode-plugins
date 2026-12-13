@@ -2,15 +2,27 @@ name: publish
 
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "memory-v*"
+      - "archive-v*"
+      # The first archive release establishes the npm package and its trusted publisher.
+      - "!archive-v0.1.0"
   workflow_dispatch:
+    inputs:
+      package:
+        description: Plugin to stage
+        required: true
+        type: choice
+        options:
+          - memory
+          - archive
 
 permissions:
   contents: read
   id-token: write
 
 concurrency:
-  group: npm-publish
+  group: npm-publish-${{ github.ref }}-${{ inputs.package }}
   cancel-in-progress: false
 
 jobs:
@@ -25,19 +37,39 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           cache: npm
+      - name: Choose release package
+        id: release
+        env:
+          REQUESTED_PACKAGE: ${{ inputs.package }}
+        run: |
+          package="$REQUESTED_PACKAGE"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            package="${GITHUB_REF_NAME%%-v*}"
+          fi
+          case "$package" in
+            memory|archive) ;;
+            *) echo "Unknown release package: $package" >&2; exit 1 ;;
+          esac
+
+          workspace="packages/$package"
+          version="$(node -p "require('./$workspace/package.json').version")"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "$package-v$version"
+          fi
+          echo "workspace=$workspace" >> "$GITHUB_OUTPUT"
       - name: Use npm with staged publishing
         run: npm install --global "npm@^11.15.0"
       - run: npm ci
-      - run: npm run check
-      - name: Verify tag matches package version
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          test "v$version" = "$GITHUB_REF_NAME"
+      - name: Check release package
+        working-directory: ${{ steps.release.outputs.workspace }}
+        run: npm run check
       - name: Stage package for approval
+        working-directory: ${{ steps.release.outputs.workspace }}
         run: npm stage publish --access public --provenance
       - name: Report approval step
+        working-directory: ${{ steps.release.outputs.workspace }}
         run: |
-          echo "Approve the staged @aallam/opencode-memory version with:"
-          echo "  npm stage list @aallam/opencode-memory"
+          package="$(node -p "require('./package.json').name")"
+          echo "Review the staged $package package with:"
+          echo "  npm stage list $package"
           echo "  npm stage approve <stage-id>"

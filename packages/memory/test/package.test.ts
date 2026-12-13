@@ -9,7 +9,7 @@ interface PackageJson {
   files: string[];
   bin?: Record<string, string>;
   publishConfig?: { access?: string };
-  repository?: { type?: string; url?: string };
+  repository?: { type?: string; url?: string; directory?: string };
 }
 
 const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as PackageJson;
@@ -19,7 +19,11 @@ describe("package metadata", () => {
     expect(pkg.name).toBe("@aallam/opencode-memory");
     expect(pkg.version).not.toBe("0.0.0");
     expect(pkg.publishConfig?.access).toBe("public");
-    expect(pkg.repository?.url).toBe("git+https://github.com/aallam/opencode-memory.git");
+    expect(pkg.repository).toEqual({
+      type: "git",
+      url: "git+https://github.com/aallam/opencode-plugins.git",
+      directory: "packages/memory",
+    });
   });
 
   test("exports only the v2 root entry", () => {

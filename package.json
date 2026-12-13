@@ -1,67 +1,10 @@
 {
-  "name": "@aallam/opencode-memory",
-  "version": "0.1.6",
-  "description": "Cross-harness memory and transcript recall for OpenCode v2",
-  "type": "module",
-  "license": "MIT",
-  "engines": {
-    "node": ">=22.5"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/aallam/opencode-memory.git"
-  },
-  "homepage": "https://github.com/aallam/opencode-memory#readme",
-  "bugs": {
-    "url": "https://github.com/aallam/opencode-memory/issues"
-  },
-  "keywords": [
-    "opencode",
-    "opencode-plugin",
-    "memory",
-    "recall",
-    "claude",
-    "codex",
-    "sqlite",
-    "transcripts"
+  "name": "opencode-plugins",
+  "private": true,
+  "workspaces": [
+    "packages/*"
   ],
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
-  },
-  "files": [
-    "dist"
-  ],
-  "bin": {
-    "opencode-memory": "./dist/cli.js"
-  },
-  "publishConfig": {
-    "access": "public"
-  },
   "scripts": {
-    "build": "tsup",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "format": "prettier . --write",
-    "format:check": "prettier . --check",
-    "lint": "eslint .",
-    "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build && npm run check:dist && npm pack --dry-run",
-    "check:dist": "node scripts/check-dist.mjs",
-    "prepublishOnly": "npm run build"
-  },
-  "dependencies": {
-    "@opencode/plugin": "2.4.5",
-    "zod": "^4.6.7"
-  },
-  "devDependencies": {
-    "@types/node": "^26.6.11",
-    "eslint": "^10.16.0",
-    "prettier": "^3.10.2",
-    "tsup": "^9.0.0",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.75.0",
-    "vitest": "^5.1.2"
+    "check": "npm run check --workspaces"
   }
 }

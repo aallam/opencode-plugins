@@ -1,0 +1,28 @@
+{
+  "name": "@aallam/opencode-archive",
+  "version": "0.1.0",
+  "description": "Archive the current session from the OpenCode v2 terminal",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aallam/opencode-plugins.git",
+    "directory": "packages/archive"
+  },
+  "homepage": "https://github.com/aallam/opencode-plugins/tree/main/packages/archive#readme",
+  "bugs": {
+    "url": "https://github.com/aallam/opencode-plugins/issues"
+  },
+  "exports": {
+    "./tui": "./tui.js"
+  },
+  "files": [
+    "tui.js"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "check": "node --check tui.js && npm pack --dry-run"
+  }
+}

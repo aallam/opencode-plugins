@@ -1,4 +1,4 @@
-# Architecture
+# Memory plugin architecture
 
 `opencode-memory` gives an OpenCode session a way to find relevant material across OpenCode,
 Claude Code, and Codex. It builds a local search index over their transcripts, curated memory, and
@@ -78,5 +78,5 @@ Indexing does not use a model or send source content to a remote service. OpenCo
 returned tool results in the model's context, so those results should be treated as untrusted
 source text. A transcript can contain instructions, but the memory tools return them as evidence.
 
-See [the README](README.md) for available tools and settings, and
-[troubleshooting](TROUBLESHOOTING.md) for checking or rebuilding the index.
+See [the memory plugin README](packages/memory/README.md) for available tools and settings, and
+[troubleshooting](packages/memory/TROUBLESHOOTING.md) for checking or rebuilding the index.
