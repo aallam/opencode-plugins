@@ -162,6 +162,18 @@ interface SourceDbRow {
   stats: string;
 }
 
+// FTS5 can replace a row by rowid directly. Looking it up by record_id scans the FTS table.
+function ftsRowid(db: SqliteDb, recordId: string): number {
+  const existing = db.get<{ rowid: number }>(
+    "SELECT rowid FROM search_fts_rows WHERE record_id = ?",
+    [recordId],
+  );
+  return (
+    existing?.rowid ??
+    db.run("INSERT INTO search_fts_rows (record_id) VALUES (?)", [recordId]).lastInsertRowid
+  );
+}
+
 function insertTurn(db: SqliteDb, fts5: boolean, row: TurnRow): void {
   db.run(
     `INSERT INTO turns (
@@ -201,10 +213,17 @@ function insertTurn(db: SqliteDb, fts5: boolean, row: TurnRow): void {
   );
 
   if (fts5) {
-    db.run("DELETE FROM search_fts WHERE record_id = ?", [row.id]);
     db.run(
-      "INSERT INTO search_fts (record_id, layer, harness, project, title, body, tool_name) VALUES (?, 'turn', ?, ?, '', ?, ?)",
-      [row.id, row.harness, row.project ?? null, row.text, row.toolName ?? null],
+      `INSERT OR REPLACE INTO search_fts (rowid, record_id, layer, harness, project, title, body, tool_name)
+       VALUES (?, ?, 'turn', ?, ?, '', ?, ?)`,
+      [
+        ftsRowid(db, row.id),
+        row.id,
+        row.harness,
+        row.project ?? null,
+        row.text,
+        row.toolName ?? null,
+      ],
     );
   }
 }
@@ -247,10 +266,10 @@ function insertDoc(db: SqliteDb, fts5: boolean, row: DocRow): void {
 
   if (fts5) {
     const body = row.description ? `${row.description}\n${row.body}` : row.body;
-    db.run("DELETE FROM search_fts WHERE record_id = ?", [row.id]);
     db.run(
-      "INSERT INTO search_fts (record_id, layer, harness, project, title, body, tool_name) VALUES (?, 'doc', ?, ?, ?, ?, NULL)",
-      [row.id, row.harness, row.project ?? null, row.title, body],
+      `INSERT OR REPLACE INTO search_fts (rowid, record_id, layer, harness, project, title, body, tool_name)
+       VALUES (?, ?, 'doc', ?, ?, ?, ?, NULL)`,
+      [ftsRowid(db, row.id), row.id, row.harness, row.project ?? null, row.title, body],
     );
   }
 }
@@ -330,14 +349,18 @@ function createStore(path: string, db: SqliteDb, fts5: boolean): Store {
 
   const removeSourceRecords = (id: string) => {
     if (fts5) {
+      const sourceRecords = `
+        SELECT id FROM turns WHERE source_id = ?
+        UNION ALL
+        SELECT id FROM docs WHERE source_id = ?
+      `;
       db.run(
-        "DELETE FROM search_fts WHERE record_id IN (SELECT id FROM turns WHERE source_id = ?)",
-        [id],
+        `DELETE FROM search_fts WHERE rowid IN (
+           SELECT rowid FROM search_fts_rows WHERE record_id IN (${sourceRecords})
+         )`,
+        [id, id],
       );
-      db.run(
-        "DELETE FROM search_fts WHERE record_id IN (SELECT id FROM docs WHERE source_id = ?)",
-        [id],
-      );
+      db.run(`DELETE FROM search_fts_rows WHERE record_id IN (${sourceRecords})`, [id, id]);
     }
     db.run("DELETE FROM turns WHERE source_id = ?", [id]);
     db.run("DELETE FROM docs WHERE source_id = ?", [id]);

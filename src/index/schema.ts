@@ -1,10 +1,11 @@
 import type { SqliteDb } from "../runtime/sqlite";
 
 /** Current derived-store schema version. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** Name of the optional FTS5 table. */
 export const FTS_TABLE = "search_fts";
+const FTS_ROW_MAP = "search_fts_rows";
 
 /** Tables required for every store, independent of FTS5. */
 export const REQUIRED_TABLES = [
@@ -116,6 +117,7 @@ export const CORE_DDL: readonly string[] = [
 /** DDL that removes every derived table before a rebuild. */
 export const DROP_DDL: readonly string[] = [
   `DROP TABLE IF EXISTS search_fts`,
+  `DROP TABLE IF EXISTS search_fts_rows`,
   `DROP TABLE IF EXISTS doc_evidence`,
   `DROP TABLE IF EXISTS turns`,
   `DROP TABLE IF EXISTS docs`,
@@ -137,6 +139,10 @@ export const FTS_DDL: readonly string[] = [
     tool_name,
     tokenize = 'unicode61 remove_diacritics 2'
   )`,
+  `CREATE TABLE IF NOT EXISTS search_fts_rows (
+    rowid INTEGER PRIMARY KEY,
+    record_id TEXT NOT NULL UNIQUE
+  )`,
 ];
 
 /** Complete schema DDL when FTS5 is available. */
@@ -147,44 +153,41 @@ export interface MigrateOptions {
   fts5?: boolean;
 }
 
-/** Creates or rebuilds the derived schema and records its version. */
+/** Migrates the derived store, preserving the existing version 2 index. */
 export function migrate(db: SqliteDb, options: MigrateOptions = {}): void {
   const fts5 = options.fts5 ?? true;
-  const row = db.get<{ user_version: number }>("PRAGMA user_version");
-  const version = Number(row?.user_version ?? 0);
-  if (!Number.isInteger(version) || version < 0) {
-    throw new Error(`invalid store schema version: ${String(row?.user_version)}`);
-  }
-  if (version > SCHEMA_VERSION) {
-    throw new Error(`store schema ${version} is newer than supported ${SCHEMA_VERSION}`);
-  }
-  if (version === SCHEMA_VERSION) {
-    if (fts5 && !tableExists(db, FTS_TABLE)) {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        for (const statement of FTS_DDL) db.exec(statement);
-        backfillFts(db);
-        db.exec("COMMIT");
-      } catch (error) {
-        try {
-          db.exec("ROLLBACK");
-        } catch {
-          // The original failure is the one worth reporting.
-        }
-        throw error;
-      }
-    }
+  if (
+    schemaVersion(db) === SCHEMA_VERSION &&
+    (!fts5 || (tableExists(db, FTS_TABLE) && tableExists(db, FTS_ROW_MAP)))
+  ) {
     assertTables(db, { fts5 });
     return;
   }
 
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const statement of DROP_DDL) db.exec(statement);
-    for (const statement of CORE_DDL) db.exec(statement);
-    if (fts5) {
-      for (const statement of FTS_DDL) db.exec(statement);
+    // Another connection may have completed the migration while we waited for the lock.
+    const version = schemaVersion(db);
+    if (version < 2) {
+      for (const statement of DROP_DDL) db.exec(statement);
+      for (const statement of CORE_DDL) db.exec(statement);
     }
+
+    if (fts5) {
+      const hadFts = tableExists(db, FTS_TABLE);
+      const hadRowMap = tableExists(db, FTS_ROW_MAP);
+      if (version < SCHEMA_VERSION || !hadFts || !hadRowMap) {
+        for (const statement of FTS_DDL) db.exec(statement);
+        if (!hadFts) backfillFts(db);
+        if (hadRowMap) db.exec("DELETE FROM search_fts_rows");
+        // Keep the existing FTS rowids and postings. Only the lookup table needs a backfill.
+        db.exec(
+          "INSERT INTO search_fts_rows (rowid, record_id) SELECT rowid, record_id FROM search_fts",
+        );
+      }
+    }
+
+    assertTables(db, { fts5 });
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec("COMMIT");
   } catch (error) {
@@ -195,6 +198,18 @@ export function migrate(db: SqliteDb, options: MigrateOptions = {}): void {
     }
     throw error;
   }
+}
+
+function schemaVersion(db: SqliteDb): number {
+  const row = db.get<{ user_version: number }>("PRAGMA user_version");
+  const version = Number(row?.user_version ?? 0);
+  if (!Number.isInteger(version) || version < 0) {
+    throw new Error(`invalid store schema version: ${String(row?.user_version)}`);
+  }
+  if (version > SCHEMA_VERSION) {
+    throw new Error(`store schema ${version} is newer than supported ${SCHEMA_VERSION}`);
+  }
+  return version;
 }
 
 function tableExists(db: SqliteDb, name: string): boolean {

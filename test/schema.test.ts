@@ -211,6 +211,42 @@ describe("index schema", () => {
     expect(rows).toEqual([{ record_id: "turn:1" }]);
   });
 
+  test("keeps FTS rows addressable when updating a version 2 index", async () => {
+    const path = join(tempDir(), "index.db");
+    const legacy = await newStoreAt(path);
+    legacy.upsertTurns([
+      turn("turn:1", "obsolete"),
+      turn("turn:2", "retained", { sourceId: "source:2" }),
+    ]);
+    legacy.upsertDocs([doc("doc:1")]);
+    const search = (store: Store, query: string) =>
+      store.db.all<{ rowid: number; record_id: string }>(
+        "SELECT rowid, record_id FROM search_fts WHERE search_fts MATCH ? ORDER BY record_id",
+        [query],
+      );
+    const originalTurn = search(legacy, "obsolete");
+    const originalDoc = search(legacy, "retry");
+    const retained = search(legacy, "retained");
+    legacy.setMeta("test-checkpoint", "preserved");
+    legacy.db.exec("DROP TABLE IF EXISTS search_fts_rows");
+    legacy.db.exec("PRAGMA user_version = 2");
+    legacy.close();
+
+    const store = await newStoreAt(path);
+    expect(store.getMeta("test-checkpoint")).toBe("preserved");
+    expect(search(store, "obsolete")).toEqual(originalTurn);
+    expect(search(store, "retry")).toEqual(originalDoc);
+
+    store.upsertTurns([turn("turn:1", "replacement")]);
+    store.upsertDocs([{ ...doc("doc:1"), title: "Budget", description: null, body: "limits" }]);
+    expect(search(store, "obsolete OR retry")).toEqual([]);
+    expect(search(store, "replacement")).toEqual(originalTurn);
+    expect(search(store, "limits")).toEqual(originalDoc);
+
+    store.deleteSourceRecords("source:1");
+    expect(search(store, "replacement OR limits OR retained")).toEqual(retained);
+  });
+
   test("opens and writes when FTS5 is unavailable", async () => {
     const opened = await openStore(join(tempDir(), "index.db"), { fts5: false });
     expect(opened.ok).toBe(true);

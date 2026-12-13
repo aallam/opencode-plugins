@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import type { Adapter } from "../src/adapters/types";
 import { parseArgs } from "../src/cli/args";
 import { collectStatus, formatStatus } from "../src/cli/status";
+import { SCHEMA_VERSION } from "../src/index/schema";
 import { openStore } from "../src/index/store";
 import { seedDoc, seedSession, seedTurn } from "./support/store";
 
@@ -34,7 +35,7 @@ describe("status CLI", () => {
       const status = await collectStatus(path);
       const text = formatStatus(status);
 
-      expect(status.schemaVersion).toBe(2);
+      expect(status.schemaVersion).toBe(SCHEMA_VERSION);
       expect(status.fts5).toBe(true);
       expect(status.lastScanAt).toBe(1234);
       expect(status.counts.turns).toBe(1);
