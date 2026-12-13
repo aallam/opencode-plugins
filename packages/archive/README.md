@@ -1,7 +1,7 @@
 # OpenCode Archive
 
-Adds `/archive` to the OpenCode v2 terminal. It archives the current session through
-OpenCode's session API, keeps the history, and closes the session's terminal tab.
+Adds archive and browsing commands to the OpenCode v2 terminal. `/archive` keeps
+the session history and closes its terminal tab.
 
 ## Install
 
@@ -15,7 +15,17 @@ the command palette with `Ctrl+P` and choose **Archive current session**.
 If you installed an earlier local copy, remove its entry from `cli.json` and remove
 its link or directory from `~/.config/opencode/plugins/` before using the npm package.
 
+## Browse the archive
+
+Run `/archived` or choose **Browse archived sessions** from the command palette.
+The picker lists archived sessions across projects on the connected OpenCode
+server. Search the loaded sessions by title, directory, or session ID. Choose
+**Load more archived sessions** to browse older entries. Press Enter to open a
+session. You can continue the conversation while it stays archived. Run
+`/unarchive` or choose **Unarchive current session** to restore it to the regular
+session list.
+
 ## Use from a checkout
 
-Add the absolute file URL of `packages/archive/tui.js` to the `plugins` array in
-`~/.config/opencode/cli.json`, keeping any other entries.
+Add the absolute path to the `packages/archive` directory to the `plugins` array
+in `~/.config/opencode/cli.json`, keeping any other entries.

@@ -3,7 +3,48 @@ import { Plugin } from "@opencode/plugin/tui";
 export default Plugin.define({
   id: "local-session-archive",
   setup(context) {
-    let archiving = false;
+    let changingArchive = false;
+    let browsing = false;
+
+    const changeArchive = async (archived) => {
+      const route = context.ui.router.current();
+      if (route.type !== "session" || changingArchive) return;
+
+      changingArchive = true;
+      try {
+        await context.client.session.update({
+          sessionID: route.sessionID,
+          archived,
+        });
+      } catch (error) {
+        const fallback = archived
+          ? "Could not archive session"
+          : "Could not unarchive session";
+        context.ui.toast.show({
+          message: error instanceof Error ? error.message : fallback,
+          variant: "error",
+        });
+        return;
+      } finally {
+        changingArchive = false;
+      }
+
+      if (archived) {
+        const current = context.ui.router.current();
+        const closed = context.ui.tabs.close(route.sessionID);
+        if (
+          !closed &&
+          current.type === "session" &&
+          current.sessionID === route.sessionID
+        ) {
+          context.ui.router.navigate({ type: "home" });
+        }
+      }
+      context.ui.toast.show({
+        message: archived ? "Session archived" : "Session unarchived",
+        variant: "success",
+      });
+    };
 
     context.keymap.layer(() => ({
       mode: "global",
@@ -15,45 +56,97 @@ export default Plugin.define({
           palette: true,
           slash: { name: "archive" },
           enabled: () => context.ui.router.current().type === "session",
+          run: () => changeArchive(true),
+        },
+        {
+          id: "local.session.unarchive",
+          title: "Unarchive current session",
+          group: "Session",
+          palette: true,
+          slash: { name: "unarchive" },
+          enabled: () => context.ui.router.current().type === "session",
+          run: () => changeArchive(false),
+        },
+        {
+          id: "local.session.archived",
+          title: "Browse archived sessions",
+          group: "Session",
+          palette: true,
+          slash: { name: "archived" },
           async run() {
-            const route = context.ui.router.current();
-            if (route.type !== "session" || archiving) return;
-
-            archiving = true;
+            if (browsing) return;
+            browsing = true;
             try {
-              await context.client.session.update({
-                sessionID: route.sessionID,
-                archived: true,
-              });
+              await browseArchived(context);
             } catch (error) {
               context.ui.toast.show({
                 message:
                   error instanceof Error
                     ? error.message
-                    : "Could not archive session",
+                    : "Could not browse archived sessions",
                 variant: "error",
               });
-              return;
             } finally {
-              archiving = false;
+              browsing = false;
             }
-
-            const current = context.ui.router.current();
-            const closed = context.ui.tabs.close(route.sessionID);
-            if (
-              !closed &&
-              current.type === "session" &&
-              current.sessionID === route.sessionID
-            ) {
-              context.ui.router.navigate({ type: "home" });
-            }
-            context.ui.toast.show({
-              message: "Session archived",
-              variant: "success",
-            });
           },
         },
       ],
     }));
   },
 });
+
+async function browseArchived(context) {
+  const pageSize = 50;
+  const loadMore = Symbol("load more");
+  const sessions = new Map();
+  let cursor;
+
+  do {
+    const page = await context.client.session.list(
+      cursor
+        ? { cursor, limit: pageSize }
+        : { archived: true, parentID: null, order: "desc", limit: pageSize },
+    );
+    for (const session of page.data) {
+      sessions.set(session.id, {
+        title: session.title || session.id,
+        description: session.location.directory,
+        value: session.id,
+      });
+    }
+    cursor = page.data.length === pageSize ? page.cursor?.next : undefined;
+
+    if (sessions.size === 0) {
+      context.ui.toast.show({ message: "No archived sessions" });
+      return;
+    }
+
+    const options = [...sessions.values()];
+    if (cursor) {
+      options.push({ title: "Load more archived sessions", value: loadMore });
+    }
+
+    const selected = await context.ui.dialog.select({
+      title: "Archived sessions",
+      placeholder: "Search loaded sessions",
+      options,
+      search(query, candidates) {
+        const search = query.trim().toLowerCase();
+        return candidates.filter(
+          (option) =>
+            option.value === loadMore ||
+            [option.title, option.description, option.value].some((value) =>
+              value?.toLowerCase().includes(search),
+            ),
+        );
+      },
+    });
+
+    if (selected === loadMore) continue;
+    if (selected && !context.ui.tabs.focus(selected)) {
+      context.ui.router.navigate({ type: "session", sessionID: selected });
+    }
+    return;
+  } while (cursor);
+}

@@ -1,7 +1,7 @@
 {
   "name": "@aallam/opencode-archive",
-  "version": "0.1.0",
-  "description": "Archive the current session from the OpenCode v2 terminal",
+  "version": "0.2.0",
+  "description": "Archive, browse, and restore sessions in the OpenCode v2 terminal",
   "type": "module",
   "license": "MIT",
   "repository": {
