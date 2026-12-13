@@ -210,7 +210,7 @@ reset steps.
 
 ## Architecture and contributing
 
-See [ARCHITECTURE.md](https://github.com/aallam/opencode-plugins/blob/main/ARCHITECTURE.md) for
+See [ARCHITECTURE.md](https://github.com/aallam/opencode-plugins/blob/main/packages/memory/ARCHITECTURE.md) for
 how indexing and recall work. See
 [CONTRIBUTING.md](https://github.com/aallam/opencode-plugins/blob/main/CONTRIBUTING.md) for local
 development, testing, performance checks, and the staged npm release process.
