@@ -118,12 +118,13 @@ supplies its own full reviewer settings, including any credentials or policy fil
 
 ## Control review in a session
 
-In the OpenCode terminal, use `/approve off` to stop model review for the current
-session. Use `/approve on` to resume it and `/approve status` (or `/approve`) to
-see the effective reviewer and session status. When review is
-unavailable, the status explains the reason. The on/off choice is saved per
-session across restarts. The project still needs to be opted in through
-`approval-review.json`.
+In the OpenCode terminal, use `/approve off` to stop model review for the
+top-level session and its subagents. Use `/approve on` to resume it and
+`/approve status` (or `/approve`) to see the effective reviewer and session
+status. These commands apply to the same group when run from a subagent session.
+When review is unavailable, the status explains the reason. The on/off choice
+is saved for the top-level session across restarts. The project still needs to
+be opted in through `approval-review.json`.
 
 When review is off, OpenCode handles permissions directly. The terminal's
 `session.permissions` setting still determines how it handles ordinary prompts.
@@ -141,9 +142,11 @@ option or set it to `false` to hide it again.
 
 ## Review data
 
-Only top-level sessions in opted-in local projects are reviewed. The plugin
-sends recent user messages within length limits and the resources involved in
-the permission request. Shell reviews include the command and working directory.
+The plugin reviews top-level sessions in opted-in local projects and subagents
+whose entire parent chain uses the same local directory. It sends recent user
+messages from the top-level session within length limits and the resources
+involved in the permission request. Shell reviews include the command and
+working directory.
 Edit reviews include the size of the change and whether it applies to
 every match. Tool output, assistant messages, file contents, and attachments
 stay out of the request.

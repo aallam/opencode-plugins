@@ -53,9 +53,11 @@ marks the configured reviewer. Only requests in the plugin's review scope cross 
 
 The plugin reads user-level `approval-review.json` when it starts. It registers a permission
 hook for opted-in local projects and reviews `read`, `edit`, and `shell` requests from top-level
-sessions. It uses OpenCode's session API to read bounded recent user text and identify the
-proposed tool call. A matching project override selects its reviewer endpoint, model, credentials,
-and policy. Otherwise the server uses the default reviewer.
+sessions and their subagents in the same local directory. It uses OpenCode's session API to
+identify the tool call in the session that issued it and use bounded recent user text from the
+top-level session. The top-level session stores the pause setting for the whole group. A matching
+project override selects its reviewer endpoint, model, credentials, and policy. Otherwise the
+server uses the default reviewer.
 
 The review request contains that user text, the action type, and its permission resources. Shell
 requests also include the command and working directory. Edit reviews include a summary

@@ -145,14 +145,21 @@ function pauseKey(sessionID) {
   return `review-paused/${sessionID}`;
 }
 
-async function isLocalSession(context, directory, sessionID, signal) {
-  const session = await context.session.get({ sessionID }, { signal });
-  const sessionDirectory = session?.location?.directory;
-  if (!sessionDirectory || session.parentID || session.location.workspaceID)
-    return false;
-  return (
-    (await realpath(sessionDirectory).catch(() => undefined)) === directory
-  );
+async function localRootSessionID(context, directory, sessionID, signal) {
+  const seen = new Set();
+  while (!signal.aborted && !seen.has(sessionID)) {
+    seen.add(sessionID);
+    const session = await context.session.get({ sessionID }, { signal });
+    const location = session?.location;
+    if (
+      !location?.directory ||
+      location.workspaceID ||
+      (await realpath(location.directory).catch(() => undefined)) !== directory
+    )
+      return;
+    if (!session.parentID) return sessionID;
+    sessionID = session.parentID;
+  }
 }
 
 export default Plugin.define({
@@ -188,10 +195,16 @@ export default Plugin.define({
           const reason = directory ? "project-not-opted-in" : "unsupported-session";
           return { status: "unavailable", reason, ...display };
         }
-        if (!(await isLocalSession(context, directory, sessionID, signal))) {
+        const rootSessionID = await localRootSessionID(
+          context,
+          directory,
+          sessionID,
+          signal,
+        );
+        if (!rootSessionID) {
           return { status: "unavailable", reason: "unsupported-session", ...display };
         }
-        const key = pauseKey(sessionID);
+        const key = pauseKey(rootSessionID);
         const info = { model: reviewer.model, ...display };
         if (command === "off") {
           await context.storage.set(key, true);
@@ -239,9 +252,14 @@ export default Plugin.define({
         try {
           const result = await bounded(signal, async () => {
             const { sessionID } = event;
-            if (!(await isLocalSession(context, directory, sessionID, signal)))
-              return;
-            const key = pauseKey(sessionID);
+            const rootSessionID = await localRootSessionID(
+              context,
+              directory,
+              sessionID,
+              signal,
+            );
+            if (!rootSessionID) return;
+            const key = pauseKey(rootSessionID);
             if ((await context.storage.get(key)) === true) {
               outcome = "session-paused";
               return;
@@ -250,7 +268,15 @@ export default Plugin.define({
               { sessionID },
               { signal },
             );
-            const user = lastUserMessages(messages);
+            // A subagent's initial prompt is written by its parent agent.
+            const userMessages =
+              sessionID === rootSessionID
+                ? messages
+                : await context.session.context(
+                    { sessionID: rootSessionID },
+                    { signal },
+                  );
+            const user = lastUserMessages(userMessages);
             if (!user) return;
             const scope = await evaluateEligibility(
               event,

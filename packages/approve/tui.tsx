@@ -10,7 +10,7 @@ const unavailableMessages = {
   "project-not-opted-in":
     "This project is outside the approval scope. Add its directory to projects in approval-review.json and restart OpenCode.",
   "unsupported-session":
-    "Approval review is available only in top-level local sessions.",
+    "Approval review requires a local session and its parents in the same directory.",
 };
 
 export default Plugin.define({

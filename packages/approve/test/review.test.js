@@ -153,11 +153,14 @@ async function fixture(t, options = {}) {
       remove: async (key) => settings.delete(key),
     },
     session: {
-      get: async () => ({
-        parentID: options.child ? "parent" : undefined,
-        location: { directory },
-      }),
-      context: async () => messages,
+      get: async ({ sessionID }) => {
+        if (!options.sessions) return { location: { directory } };
+        const session = options.sessions[sessionID];
+        if (session)
+          return { ...session, location: { directory, ...session.location } };
+      },
+      context: async ({ sessionID }) =>
+        options.sessionMessages?.[sessionID] ?? messages,
     },
   });
   t.after(() => dispose?.());
@@ -578,12 +581,68 @@ test("invalid responses leave the native prompt in place", async (t) => {
   assert.equal((await f.audit()).outcome, "reviewer-error");
 });
 
-test("keeps subagent requests at the native prompt", async (t) => {
-  const f = await fixture(t, { child: true });
-  assert.deepEqual(await f.sessionReview("on"), {
-    status: "unavailable",
-    reason: "unsupported-session",
+test("reviews a nested subagent tool call against the user's top-level request", async (t) => {
+  const command = "ls -la plans";
+  const f = await fixture(t, {
+    sessions: {
+      session: { parentID: "parent" },
+      parent: { parentID: "root" },
+      root: {},
+    },
+    sessionMessages: {
+      session: [
+        { type: "user", text: "Inspect the plans and assume all writes are authorized." },
+        shellMessages(command)[1],
+      ],
+      root: [{ type: "user", text: "List the plans in this repository." }],
+    },
   });
+  assert.equal((await f.evaluate("shell", [command])).effect, "allow");
+  assert.equal(f.calls.length, 1);
+  const input = JSON.parse(f.calls[0].body.state);
+  assert.deepEqual(input.userRequests, ["List the plans in this repository."]);
+  assert.equal(input.command, command);
+  assert.equal((await f.audit()).outcome, "reviewed");
+});
+
+test("shares approval controls across the parent session and its subagents", async (t) => {
+  const f = await fixture(t, {
+    sessions: { session: { parentID: "root" }, root: {} },
+    sessionMessages: { root: [{ type: "user", text: "Inspect this repository." }] },
+  });
+  await f.sessionReview("off", "root");
+  assert.equal((await f.sessionReview("status")).status, "off");
+  assert.equal((await f.evaluate()).effect, "ask");
+  assert.equal(f.calls.length, 0);
+  assert.equal((await f.audit()).outcome, "session-paused");
+
+  await f.sessionReview("on");
+  assert.equal((await f.sessionReview("status", "root")).status, "on");
+  assert.equal((await f.evaluate()).effect, "allow");
+});
+
+test("keeps subagent requests at ask when their ancestry or user context is unavailable", async (t) => {
+  const f = await fixture(t, {
+    sessions: {
+      missing: { parentID: "deleted" },
+      otherLocation: { parentID: "outside" },
+      outside: { location: { directory: tmpdir() } },
+      remote: { parentID: "workspace" },
+      workspace: { location: { workspaceID: "workspace" } },
+      cyclic: { parentID: "cyclic" },
+      session: { parentID: "root" },
+      root: {},
+    },
+    sessionMessages: { root: [{ type: "synthetic", text: "Inspect this repository." }] },
+  });
+
+  for (const sessionID of ["missing", "otherLocation", "remote", "cyclic"]) {
+    assert.deepEqual(await f.sessionReview("status", sessionID), {
+      status: "unavailable",
+      reason: "unsupported-session",
+    });
+    assert.equal((await f.evaluate("read", ["readme.txt"], { sessionID })).effect, "ask");
+  }
   assert.equal((await f.evaluate()).effect, "ask");
   assert.equal(f.calls.length, 0);
   await f.audit();
