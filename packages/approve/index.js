@@ -69,24 +69,8 @@ async function evaluateEligibility(event, messages, project, directory) {
   const tool = toolInvocation(messages, event.source);
   if (event.action === "shell") {
     const input = tool?.name === "shell" ? tool.state.input : undefined;
-    if (
-      !input ||
-      !boundedStrings([input.command], 2048) ||
-      event.metadata?.reason
-    )
-      return;
-    const cwd = await localPath(project, directory, input.workdir ?? ".");
-    if (!cwd) return;
-    // The parser can report only the command fragments. Never approve a fragment
-    // in place of the complete command, and never approve an unknown tool source.
-    const eligible =
-      !input.background &&
-      event.resources.length === 1 &&
-      event.resources[0] === input.command;
-    return {
-      eligible,
-      details: { command: input.command, workingDirectory: cwd },
-    };
+    if (!input || event.metadata?.reason) return;
+    return shellEligibility(event, input, project, directory);
   }
 
   if (tool?.name !== event.action || event.resources.length !== 1) return;
@@ -106,6 +90,37 @@ async function evaluateEligibility(event, messages, project, directory) {
     };
   }
   return { eligible: true, details };
+}
+
+async function shellEligibility(event, input, project, directory) {
+  const shell = event.metadata?.shell;
+  if (shell === undefined) {
+    if (!boundedStrings([input.command], 2048)) return;
+    const cwd = await localPath(project, directory, input.workdir ?? ".");
+    if (!cwd) return;
+    return {
+      eligible:
+        !input.background &&
+        event.resources.length === 1 &&
+        event.resources[0] === input.command,
+      details: { command: input.command, workingDirectory: cwd },
+    };
+  }
+
+  // OpenCode supplies the command and initial cwd after its shell hooks run.
+  if (shell?.local !== true || !Array.isArray(shell.directories)) return;
+  if (!boundedStrings([shell.command], 2048) || !shell.command.trim()) return;
+  const paths = [shell.cwd, ...shell.directories];
+  if (!paths.every((path) => typeof path === "string" && isAbsolute(path)))
+    return;
+  const resolved = await Promise.all(
+    paths.map((path) => localPath(project, directory, path)),
+  );
+  if (resolved.some((path) => !path)) return;
+  return {
+    eligible: !input.background,
+    details: { command: shell.command, workingDirectory: resolved[0] },
+  };
 }
 
 async function audit(path, entry) {

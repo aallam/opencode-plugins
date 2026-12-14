@@ -167,6 +167,7 @@ async function fixture(t, options = {}) {
   return {
     ...server,
     enabled: Boolean(hook),
+    directory,
     target,
     secret,
     outside,
@@ -326,6 +327,45 @@ test("keeps transformed shell commands and out-of-project actions at ask", async
   );
   assert.equal((await f.evaluate("shell", ["git diff --stat"])).effect, "ask");
   assert.equal(f.calls.length, 1);
+  await f.audit();
+});
+
+test("reviews and approves the finalized compound command from OpenCode", async (t) => {
+  const f = await fixture(t);
+  const cwd = join(f.directory, "nested");
+  const command = "cd .. && command -v pdfinfo && pdfinfo fixture.pdf";
+  const resources = ["command -v pdfinfo", "pdfinfo fixture.pdf"];
+  f.setMessages(shellMessages("echo original input"));
+  const event = await f.evaluate("shell", resources, {
+    metadata: { shell: { command, cwd, local: true, directories: [f.directory] } },
+  });
+  assert.equal(event.effect, "allow");
+  assert.deepEqual(JSON.parse(f.calls[0].body.state), {
+    userRequests: ["Inspect this repository."],
+    action: "shell",
+    resources,
+    command,
+    workingDirectory: cwd,
+  });
+  await f.audit();
+});
+
+test("leaves shell requests with unverifiable execution context at ask", async (t) => {
+  const f = await fixture(t);
+  const command = "ls -la";
+  const shell = { command, cwd: f.directory, local: true, directories: [] };
+  f.setMessages(shellMessages(command));
+  for (const metadata of [
+    { shell: { ...shell, local: false } },
+    { shell: { ...shell, cwd: "nested" } },
+    { shell: { ...shell, cwd: dirname(f.outside) } },
+    { shell: { ...shell, directories: [f.link] } },
+    { shell: { ...shell, command: "echo access_token=synthetic-secret" } },
+    { shell, reason: "scanner could not analyze the command" },
+  ]) {
+    assert.equal((await f.evaluate("shell", [command], { metadata })).effect, "ask");
+  }
+  assert.equal(f.calls.length, 0);
   await f.audit();
 });
 

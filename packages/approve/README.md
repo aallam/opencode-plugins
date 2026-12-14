@@ -81,7 +81,11 @@ reviewer still follows the plugin's review instructions and response format.
 
 File approvals apply to the built-in `read` and `edit` tools for existing,
 non-sensitive paths in the current project.
-Requests OpenCode reports only as shell fragments stay at `ask`.
+Compound shell commands can be approved when OpenCode supplies the final command,
+working directory, and inferred directory targets in the permission hook. These
+directories must be local and within the project. The released OpenCode v2.5.1
+reports shell fragments without that metadata, so those compound requests stay
+at `ask`.
 
 - **`allow`** approves the current request if the action is eligible. OpenCode
   can still require human approval under managed policy.

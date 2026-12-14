@@ -60,8 +60,11 @@ project override selects its reviewer endpoint, model, credentials, and policy. 
 server uses the default reviewer.
 
 The review request contains that user text, the action type, and its permission resources. Shell
-requests also include the command and working directory. Edit reviews include a summary
-of the change's size and whether it applies to every match. File contents, tool output, and
+requests also include the command and working directory. When OpenCode supplies final shell
+metadata, the plugin verifies that the working directory and inferred directory targets are local
+to the project. Without that metadata, automatic approval requires the permission resource to
+match the complete command from the tool call. Edit reviews include a summary of the change's size
+and whether it applies to every match. File contents, tool output, and
 attachments stay out of the review request. The adapter sends a typed `choice` to a System One
 endpoint or asks a Chat Completions endpoint for a JSON verdict.
 
