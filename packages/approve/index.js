@@ -1,9 +1,12 @@
-import { Plugin } from "@opencode/plugin";
+import { Plugin } from "@opencode/plugin/effect";
+import { fromPromise } from "@opencode/plugin/promise/adapter";
+import { Effect } from "effect";
 import { appendFile, mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { loadConfig, within } from "./config.js";
 import { review } from "./reviewer.js";
 import { ApprovalReview } from "./rpc.js";
+import { registerShellEvidence } from "./shell-evidence.js";
 
 const supportedActions = new Set(["read", "edit", "shell"]);
 const maxUserChars = 4000;
@@ -65,12 +68,12 @@ async function localPath(project, directory, path) {
   if (file && within(project, file) && !sensitivePath(file)) return file;
 }
 
-async function evaluateEligibility(event, messages, project, directory) {
+async function evaluateEligibility(event, messages, project, directory, readShell) {
   const tool = toolInvocation(messages, event.source);
   if (event.action === "shell") {
     const input = tool?.name === "shell" ? tool.state.input : undefined;
     if (!input || event.metadata?.reason) return;
-    return shellEligibility(event, input, project, directory);
+    return shellEligibility(event, input, project, directory, readShell);
   }
 
   if (tool?.name !== event.action || event.resources.length !== 1) return;
@@ -92,9 +95,33 @@ async function evaluateEligibility(event, messages, project, directory) {
   return { eligible: true, details };
 }
 
-async function shellEligibility(event, input, project, directory) {
+async function shellEligibility(event, input, project, directory, readShell) {
   const shell = event.metadata?.shell;
   if (shell === undefined) {
+    if (readShell) {
+      const observed = readShell(event);
+      if (
+        !observed ||
+        !boundedStrings([observed.command], 2048) ||
+        !observed.command.trim()
+      )
+        return;
+      const cwd = await localPath(project, directory, observed.cwd);
+      if (!cwd) return;
+      return {
+        eligible: !input.background,
+        details: { command: observed.command, workingDirectory: cwd },
+        stillMatches: () => {
+          const current = readShell(event);
+          return (
+            current?.command === observed.command &&
+            current.cwd === observed.cwd &&
+            current.shell === observed.shell
+          );
+        },
+      };
+    }
+
     if (!boundedStrings([input.command], 2048)) return;
     const cwd = await localPath(project, directory, input.workdir ?? ".");
     if (!cwd) return;
@@ -177,172 +204,202 @@ async function localRootSessionID(context, directory, sessionID, signal) {
   }
 }
 
-export default Plugin.define({
-  id: "opencode-approve",
-  async setup(context) {
-    const loaded = await loadConfig();
-    const config = loaded?.inactiveReason ? undefined : loaded;
-    const directory =
-      context.location && !context.location.workspaceID
-        ? await realpath(context.location.directory).catch(() => undefined)
-        : undefined;
-    const project =
-      directory &&
-      config?.projects
-        .filter((root) => within(root, directory))
-        .sort((left, right) => right.length - left.length)[0];
-    const reviewer = project
-      ? (config.projectOverrides.find((override) =>
-          within(override.directory, directory),
-        )?.reviewer ?? config.reviewer)
+async function approvalScope(location) {
+  const loaded = await loadConfig();
+  const config = loaded?.inactiveReason ? undefined : loaded;
+  const directory =
+    location && !location.workspaceID
+      ? await realpath(location.directory).catch(() => undefined)
       : undefined;
-    const display = config?.showStatus ? { showStatus: true } : {};
+  const project =
+    directory &&
+    config?.projects
+      .filter((root) => within(root, directory))
+      .sort((left, right) => right.length - left.length)[0];
+  return { loaded, config, directory, project };
+}
 
-    const rpc = await context.rpc.register(ApprovalReview, {
-      async sessionReview({ sessionID, command }, { signal }) {
-        if (!config) {
-          return {
-            status: "unavailable",
-            reason: loaded?.inactiveReason ?? "missing-config",
-          };
-        }
-        if (!reviewer) {
-          const reason = directory ? "project-not-opted-in" : "unsupported-session";
-          return { status: "unavailable", reason, ...display };
-        }
-        const rootSessionID = await localRootSessionID(
-          context,
-          directory,
-          sessionID,
-          signal,
-        );
-        if (!rootSessionID) {
-          return { status: "unavailable", reason: "unsupported-session", ...display };
-        }
-        const key = pauseKey(rootSessionID);
-        const info = { model: reviewer.model, ...display };
-        if (command === "off") {
-          await context.storage.set(key, true);
-          return { status: "off", ...info };
-        }
-        if (command === "on") {
-          await context.storage.remove(key);
-          return { status: "on", ...info };
-        }
+/**
+ * Register the approval RPC and review hook using the Promise SDK.
+ * The native adapter supplies shell evidence on supported OpenCode versions.
+ */
+export async function setupApproval(context, { scope, readShell } = {}) {
+  const { loaded, config, directory, project } =
+    scope ?? (await approvalScope(context.location));
+  const reviewer = project
+    ? (config.projectOverrides.find((override) =>
+        within(override.directory, directory),
+      )?.reviewer ?? config.reviewer)
+    : undefined;
+  const display = config?.showStatus ? { showStatus: true } : {};
+
+  const rpc = await context.rpc.register(ApprovalReview, {
+    async sessionReview({ sessionID, command }, { signal }) {
+      if (!config) {
         return {
-          status: (await context.storage.get(key)) === true ? "off" : "on",
-          ...info,
+          status: "unavailable",
+          reason: loaded?.inactiveReason ?? "missing-config",
         };
-      },
-    });
-    if (!project) return () => rpc.dispose();
+      }
+      if (!reviewer) {
+        const reason = directory ? "project-not-opted-in" : "unsupported-session";
+        return { status: "unavailable", reason, ...display };
+      }
+      const rootSessionID = await localRootSessionID(
+        context,
+        directory,
+        sessionID,
+        signal,
+      );
+      if (!rootSessionID) {
+        return { status: "unavailable", reason: "unsupported-session", ...display };
+      }
+      const key = pauseKey(rootSessionID);
+      const info = { model: reviewer.model, ...display };
+      if (command === "off") {
+        await context.storage.set(key, true);
+        return { status: "off", ...info };
+      }
+      if (command === "on") {
+        await context.storage.remove(key);
+        return { status: "on", ...info };
+      }
+      return {
+        status: (await context.storage.get(key)) === true ? "off" : "on",
+        ...info,
+      };
+    },
+  });
+  if (!project) return () => rpc.dispose();
 
-    const workspace = context.location.project?.directory;
-    const root = workspace && (await realpath(workspace).catch(() => undefined));
-    const reviewRoot =
-      root &&
-      dirname(root) !== root &&
-      within(project, root) &&
-      within(root, directory)
-        ? root
-        : directory;
+  const workspace = context.location.project?.directory;
+  const root = workspace && (await realpath(workspace).catch(() => undefined));
+  const reviewRoot =
+    root &&
+    dirname(root) !== root &&
+    within(project, root) &&
+    within(root, directory)
+      ? root
+      : directory;
 
-    let inFlight = 0;
-    const registration = await context.permission.hook(
-      "evaluate",
-      async (event) => {
-        if (
-          event.effect !== "ask" ||
-          !supportedActions.has(event.action) ||
-          event.source?.type !== "tool" ||
-          !boundedStrings(event.resources, 2048)
-        )
-          return;
-        if (inFlight >= maxInFlight) return;
+  let inFlight = 0;
+  const registration = await context.permission.hook(
+    "evaluate",
+    async (event) => {
+      if (
+        event.effect !== "ask" ||
+        !supportedActions.has(event.action) ||
+        event.source?.type !== "tool" ||
+        !boundedStrings(event.resources, 2048)
+      )
+        return;
+      if (inFlight >= maxInFlight) return;
 
-        inFlight++;
-        const signal = AbortSignal.timeout(config.timeoutMs);
-        let decision = "ask";
-        let outcome = "insufficient-context";
-        try {
-          const result = await bounded(signal, async () => {
-            const { sessionID } = event;
-            const rootSessionID = await localRootSessionID(
-              context,
-              directory,
-              sessionID,
-              signal,
-            );
-            if (!rootSessionID) return;
-            const key = pauseKey(rootSessionID);
-            if ((await context.storage.get(key)) === true) {
-              outcome = "session-paused";
-              return;
-            }
-            const messages = await context.session.context(
-              { sessionID },
-              { signal },
-            );
-            // A subagent's initial prompt is written by its parent agent.
-            const userMessages =
-              sessionID === rootSessionID
-                ? messages
-                : await context.session.context(
-                    { sessionID: rootSessionID },
-                    { signal },
-                  );
-            const user = lastUserMessages(userMessages);
-            if (!user) return;
-            const scope = await evaluateEligibility(
-              event,
-              messages,
-              reviewRoot,
-              directory,
-            );
-            if (!scope) return;
-            const decision = await review(
-              reviewer,
-              {
-                userRequests: user,
-                action: event.action,
-                resources: event.resources,
-                ...scope.details,
-              },
-              signal,
-            );
-            const paused = (await context.storage.get(key)) === true;
-            return { eligible: scope.eligible, decision, paused };
-          });
-          if (result) {
-            decision = result.decision;
-            if (result.paused) {
-              outcome = "session-paused";
-              return;
-            }
-            outcome = "reviewed";
-            if (decision === "allow" && result.eligible) event.effect = "allow";
-            if (decision === "deny" && config.blockOnDeny) {
-              event.effect = "deny";
-              event.message =
-                "Approval reviewer found the action outside the user's request.";
-            }
+      inFlight++;
+      const signal = AbortSignal.timeout(config.timeoutMs);
+      let decision = "ask";
+      let outcome = "insufficient-context";
+      try {
+        const result = await bounded(signal, async () => {
+          const { sessionID } = event;
+          const rootSessionID = await localRootSessionID(
+            context,
+            directory,
+            sessionID,
+            signal,
+          );
+          if (!rootSessionID) return;
+          const key = pauseKey(rootSessionID);
+          if ((await context.storage.get(key)) === true) {
+            outcome = "session-paused";
+            return;
           }
-        } catch {
-          outcome = signal.aborted ? "timed-out" : "reviewer-error";
-        } finally {
-          inFlight--;
-          void audit(config.auditPath, {
-            action: event.action,
-            decision,
-            effectFromHook: event.effect,
-            outcome,
-          });
+          const messages = await context.session.context(
+            { sessionID },
+            { signal },
+          );
+          // A subagent's initial prompt is written by its parent agent.
+          const userMessages =
+            sessionID === rootSessionID
+              ? messages
+              : await context.session.context(
+                  { sessionID: rootSessionID },
+                  { signal },
+                );
+          const user = lastUserMessages(userMessages);
+          if (!user) return;
+          const scope = await evaluateEligibility(
+            event,
+            messages,
+            reviewRoot,
+            directory,
+            readShell,
+          );
+          if (!scope) return;
+          const decision = await review(
+            reviewer,
+            {
+              userRequests: user,
+              action: event.action,
+              resources: event.resources,
+              ...scope.details,
+            },
+            signal,
+          );
+          const paused = (await context.storage.get(key)) === true;
+          return { ...scope, decision, paused };
+        });
+        if (result) {
+          decision = result.decision;
+          if (result.paused) {
+            outcome = "session-paused";
+            return;
+          }
+          if (result.stillMatches?.() === false) {
+            outcome = "invocation-changed";
+            return;
+          }
+          outcome = "reviewed";
+          if (decision === "allow" && result.eligible) event.effect = "allow";
+          if (decision === "deny" && config.blockOnDeny) {
+            event.effect = "deny";
+            event.message =
+              "Approval reviewer found the action outside the user's request.";
+          }
         }
-      },
-    );
-    return async () => {
-      await registration.dispose();
-      await rpc.dispose();
-    };
-  },
+      } catch {
+        outcome = signal.aborted ? "timed-out" : "reviewer-error";
+      } finally {
+        inFlight--;
+        void audit(config.auditPath, {
+          action: event.action,
+          decision,
+          effectFromHook: event.effect,
+          outcome,
+        });
+      }
+    },
+  );
+  return async () => {
+    await registration.dispose();
+    await rpc.dispose();
+  };
+}
+
+const id = "opencode-approve";
+export default Plugin.define({
+  id,
+  effect: (context) =>
+    Effect.gen(function* () {
+      const scope = yield* Effect.promise(() => approvalScope(context.location));
+      const readShell =
+        scope.project && context.app.version === "2.5.1"
+          ? yield* registerShellEvidence(context)
+          : undefined;
+      yield* fromPromise({
+        id,
+        setup: (promiseContext) =>
+          setupApproval(promiseContext, { scope, readShell }),
+      }).effect(context);
+    }),
 });

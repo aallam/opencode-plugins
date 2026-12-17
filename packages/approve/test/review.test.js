@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
-import plugin from "../index.js";
+import { setupApproval } from "../index.js";
 import { review } from "../reviewer.js";
 import { ApprovalReview } from "../rpc.js";
 
@@ -127,7 +127,7 @@ async function fixture(t, options = {}) {
   let sessionReview;
   let messages;
   const settings = new Map();
-  const dispose = await plugin.setup({
+  const dispose = await setupApproval({
     location: {
       directory: options.outside ? root : directory,
       project: { directory: project },
@@ -162,7 +162,7 @@ async function fixture(t, options = {}) {
       context: async ({ sessionID }) =>
         options.sessionMessages?.[sessionID] ?? messages,
     },
-  });
+  }, { readShell: options.readShell });
   t.after(() => dispose?.());
   return {
     ...server,
@@ -347,6 +347,42 @@ test("reviews and approves the finalized compound command from OpenCode", async 
     command,
     workingDirectory: cwd,
   });
+  await f.audit();
+});
+
+test("reviews the captured stock shell invocation and requires it to stay the same", async (t) => {
+  let observed;
+  let changeDuringReview = false;
+  const f = await fixture(t, {
+    readShell: () => observed,
+    respond: (res) => {
+      if (changeDuringReview) {
+        observed = { ...observed, cwd: f.directory };
+      }
+      answer(res, "allow");
+    },
+  });
+  const cwd = join(f.directory, "nested");
+  const resources = ["pwd", "ls readme.txt"];
+  f.setMessages(shellMessages("pwd && cat readme.txt"));
+  observed = { command: "pwd && ls readme.txt", cwd, shell: "/bin/sh" };
+  assert.equal((await f.evaluate("shell", resources)).effect, "allow");
+  assert.deepEqual(JSON.parse(f.calls[0].body.state), {
+    userRequests: ["Inspect this repository."],
+    action: "shell",
+    resources,
+    command: "pwd && ls readme.txt",
+    workingDirectory: cwd,
+  });
+
+  changeDuringReview = true;
+  assert.equal((await f.evaluate("shell", resources)).effect, "ask");
+  assert.equal(f.calls.length, 2);
+
+  observed = undefined;
+  f.setMessages(shellMessages("pwd"));
+  assert.equal((await f.evaluate("shell", ["pwd"])).effect, "ask");
+  assert.equal(f.calls.length, 2);
   await f.audit();
 });
 

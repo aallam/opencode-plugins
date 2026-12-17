@@ -21,6 +21,7 @@
     "config.js",
     "reviewer.js",
     "rpc.js",
+    "shell-evidence.js",
     "tui.tsx"
   ],
   "publishConfig": {
@@ -31,6 +32,7 @@
     "check": "npm test && npm pack --dry-run"
   },
   "dependencies": {
-    "@opencode/plugin": "2.4.5"
+    "@opencode/plugin": "2.4.5",
+    "effect": "4.1.0"
   }
 }
