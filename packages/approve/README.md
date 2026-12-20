@@ -160,10 +160,16 @@ stay out of the request.
 It skips recognized secret patterns, but text and command arguments may still
 contain sensitive data. Use a reviewer approved for the opted-in project.
 
+Parallel requests wait for a review slot. The queue holds up to eight requests
+per plugin location, with two reviews in flight. `timeoutMs` bounds the queue
+wait and the review separately. Requests that exceed either limit stay at
+`ask`.
+
 The local audit lives at `$XDG_STATE_HOME/opencode/approval-review.jsonl`
 (default `~/.local/state/opencode/approval-review.jsonl`). It records the
-action type, the model's decision, and the effect returned by the hook, without
-recording the request text. OpenCode can still enforce a stricter managed rule.
+session and tool-call IDs, action type, model decision when available, and the
+effect returned by the hook. It omits request text. OpenCode can still enforce
+a stricter managed rule.
 
 ## Install from a checkout
 

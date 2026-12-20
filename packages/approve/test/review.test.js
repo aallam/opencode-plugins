@@ -681,6 +681,72 @@ test("pausing during model review preserves the pending permission prompt", asyn
   assert.equal((await f.audit()).outcome, "session-paused");
 });
 
+test("queues parallel shell calls so each receives a reviewer verdict", async (t) => {
+  const firstWave = Promise.withResolvers();
+  const held = [];
+  let received = 0;
+  const f = await fixture(t, {
+    respond(res) {
+      received++;
+      if (received <= 2) {
+        held.push(res);
+        if (held.length === 2) firstWave.resolve();
+        return;
+      }
+      answer(res, "allow");
+    },
+  });
+  f.setMessages(shellMessages("git status --short"));
+  const pending = Promise.all(
+    Array.from({ length: 4 }, () => f.evaluate("shell", ["git status --short"])),
+  );
+  await Promise.race([
+    firstWave.promise,
+    pending.then(() => assert.fail("Expected two parallel reviewer requests")),
+  ]);
+  assert.equal(f.calls.length, 2);
+  for (const response of held) answer(response, "allow");
+  assert.deepEqual((await pending).map((event) => event.effect), [
+    "allow",
+    "allow",
+    "allow",
+    "allow",
+  ]);
+  assert.equal(f.calls.length, 4);
+});
+
+test("a full review queue leaves the excess request at ask and records why", async (t) => {
+  const firstWave = Promise.withResolvers();
+  const held = [];
+  let received = 0;
+  const f = await fixture(t, {
+    respond(res) {
+      received++;
+      if (received <= 2) {
+        held.push(res);
+        if (held.length === 2) firstWave.resolve();
+        return;
+      }
+      answer(res, "allow");
+    },
+  });
+  f.setMessages(shellMessages("git status --short"));
+  const pending = Array.from({ length: 11 }, () =>
+    f.evaluate("shell", ["git status --short"]),
+  );
+  assert.equal((await pending[10]).effect, "ask");
+  assert.equal((await f.audit()).outcome, "queue-full");
+  const reviewing = Promise.all(pending.slice(0, 10));
+  await Promise.race([
+    firstWave.promise,
+    reviewing.then(() => assert.fail("Expected two parallel reviewer requests")),
+  ]);
+  for (const response of held) answer(response, "allow");
+  const reviewed = await reviewing;
+  assert.ok(reviewed.every((event) => event.effect === "allow"));
+  assert.equal(f.calls.length, 10);
+});
+
 test("a timeout leaves the native prompt in place", async (t) => {
   const f = await fixture(t, {
     config: { timeoutMs: 200 },

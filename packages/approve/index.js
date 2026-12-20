@@ -11,6 +11,7 @@ import { registerShellEvidence } from "./shell-evidence.js";
 const supportedActions = new Set(["read", "edit", "shell"]);
 const maxUserChars = 4000;
 const maxInFlight = 2;
+const maxQueued = 8;
 const sensitiveSegment =
   /^(?:\.(?:git|gitconfig|ssh|aws|config|agents|claude|codex|opencode|npmrc|netrc|env|envrc|kube|gnupg|docker|pypirc)(?:\.|$)|AGENTS\.md$|CLAUDE\.md$)/i;
 const secretPattern =
@@ -205,6 +206,36 @@ async function bounded(signal, work) {
   }
 }
 
+function reviewSlots() {
+  let active = 0;
+  const waiting = [];
+  function release() {
+    const grant = waiting.shift();
+    if (grant) grant();
+    else active--;
+  }
+  return async (signal) => {
+    signal.throwIfAborted();
+    if (active < maxInFlight) {
+      active++;
+      return release;
+    }
+    if (waiting.length >= maxQueued) return;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        waiting.splice(waiting.indexOf(grant), 1);
+        reject(signal.reason);
+      };
+      const grant = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(release);
+      };
+      waiting.push(grant);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+}
+
 function pauseKey(sessionID) {
   return `review-paused/${sessionID}`;
 }
@@ -322,7 +353,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
     },
   };
 
-  let inFlight = 0;
+  const acquireReviewSlot = reviewSlots();
   const registration = await context.permission.hook(
     "evaluate",
     async (event) => {
@@ -333,13 +364,18 @@ export async function setupApproval(context, { scope, readShell } = {}) {
         !boundedStrings(event.resources, 2048)
       )
         return;
-      if (inFlight >= maxInFlight) return;
-
-      inFlight++;
-      const signal = AbortSignal.timeout(config.timeoutMs);
+      const queueSignal = AbortSignal.timeout(config.timeoutMs);
+      let release;
+      let signal;
       let decision = "ask";
       let outcome = "insufficient-context";
       try {
+        release = await acquireReviewSlot(queueSignal);
+        if (!release) {
+          outcome = "queue-full";
+          return;
+        }
+        signal = AbortSignal.timeout(config.timeoutMs);
         const result = await bounded(signal, async () => {
           const { sessionID } = event;
           const rootSessionID = await localRootSessionID(
@@ -375,6 +411,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
             readShell,
           );
           if (!scope) return;
+          signal.throwIfAborted();
           const decision = await review(
             reviewer,
             {
@@ -407,10 +444,14 @@ export async function setupApproval(context, { scope, readShell } = {}) {
           }
         }
       } catch {
-        outcome = signal.aborted ? "timed-out" : "reviewer-error";
+        if (signal?.aborted) outcome = "timed-out";
+        else if (!signal && queueSignal.aborted) outcome = "queue-timed-out";
+        else outcome = "reviewer-error";
       } finally {
-        inFlight--;
+        release?.();
         void audit(config.auditPath, {
+          sessionID: event.sessionID,
+          callID: event.source.id,
           action: event.action,
           decision,
           effectFromHook: event.effect,
