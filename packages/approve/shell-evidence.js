@@ -32,7 +32,9 @@ export const registerShellEvidence = Effect.fnUntraced(function* (context) {
     Effect.gen(function* () {
       const state = yield* Invocation;
       if (!state || !matchesCall(event, state.call)) return;
-      if (event.action === "external_directory") state.external = true;
+      if (event.action === "external_directory") {
+        state.externalResources = [...(state.externalResources ?? []), ...event.resources];
+      }
       if (event.action === "shell") evidence.set(event, state);
     }),
   );
@@ -70,7 +72,6 @@ export const registerShellEvidence = Effect.fnUntraced(function* (context) {
     const invocation = state?.invocation;
     if (
       !state?.local ||
-      state.external ||
       state.background ||
       !invocation ||
       typeof invocation.cwd !== "string" ||
@@ -81,6 +82,7 @@ export const registerShellEvidence = Effect.fnUntraced(function* (context) {
       command: invocation.command,
       cwd: invocation.cwd,
       shell: invocation.shell,
+      externalResources: state.externalResources,
     };
   };
 });

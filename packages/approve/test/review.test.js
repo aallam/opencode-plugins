@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, parse } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { setupApproval } from "../index.js";
@@ -74,7 +74,9 @@ async function fixture(t, options = {}) {
   );
   const project = join(root, "project");
   const nested = join(project, "nested");
+  const related = join(root, "related");
   await mkdir(nested, { recursive: true });
+  await mkdir(related);
   const directory = options.nested ? nested : project;
   const target = join(directory, "readme.txt");
   await writeFile(target, "File contents are never sent.");
@@ -118,7 +120,7 @@ async function fixture(t, options = {}) {
         projects: [project],
         reviewer,
         ...(typeof options.config === "function"
-          ? options.config({ project, nested, reviewer })
+          ? options.config({ project, nested, related, reviewer })
           : options.config),
       }),
     );
@@ -171,6 +173,7 @@ async function fixture(t, options = {}) {
     target,
     secret,
     outside,
+    related,
     link: join(project, "outside-link"),
     async sessionReview(command, sessionID = "session") {
       return sessionReview(
@@ -383,6 +386,74 @@ test("reviews the captured stock shell invocation and requires it to stay the sa
   f.setMessages(shellMessages("pwd"));
   assert.equal((await f.evaluate("shell", ["pwd"])).effect, "ask");
   assert.equal(f.calls.length, 2);
+  await f.audit();
+});
+
+test("asks the reviewer about shell commands between opted-in checkouts", async (t) => {
+  let observed;
+  const verdicts = ["allow", "ask", "allow"];
+  const f = await fixture(t, {
+    config: ({ project }) => ({ projects: [parse(project).root] }),
+    readShell: () => observed,
+    respond: (res) => answer(res, verdicts.shift()),
+  });
+  const resources = ["ls", "git diff --stat"];
+  const command = `cd ${f.related} && ls && git diff --stat`;
+  f.setMessages(shellMessages(command));
+  observed = {
+    command,
+    cwd: f.directory,
+    shell: "/bin/sh",
+    externalResources: [`${f.related}/*`],
+  };
+  assert.equal((await f.evaluate("shell", resources)).effect, "allow");
+  assert.equal((await f.evaluate("shell", resources)).effect, "ask");
+  assert.deepEqual(JSON.parse(f.calls[0].body.state), {
+    userRequests: ["Inspect this repository."],
+    action: "shell",
+    resources,
+    command,
+    workingDirectory: f.directory,
+    externalDirectories: [f.related],
+  });
+
+  // The host can report the other checkout as the effective starting directory too.
+  observed = { ...observed, cwd: f.related };
+  assert.equal((await f.evaluate("shell", resources)).effect, "allow");
+  assert.equal(JSON.parse(f.calls[2].body.state).workingDirectory, f.related);
+
+  // The separate OpenCode directory request remains under native permissions.
+  assert.equal((await f.evaluate("external_directory", observed.externalResources)).effect, "ask");
+  assert.equal(f.calls.length, 3);
+  await f.audit();
+});
+
+test("keeps other checkouts outside the current reviewer configuration at ask", async (t) => {
+  let observed;
+  const f = await fixture(t, {
+    config: ({ project, related, reviewer }) => ({
+      projects: [project, related],
+      projectOverrides: { [related]: { reviewer: { ...reviewer, model: "other" } } },
+    }),
+    readShell: () => observed,
+  });
+  const command = "pwd && ls";
+  f.setMessages(shellMessages(command));
+  for (const resource of [
+    `${f.related}/*`,
+    `${dirname(f.outside)}/*`,
+    "*",
+    "machine:/unknown/path/*",
+  ]) {
+    observed = {
+      command,
+      cwd: f.directory,
+      shell: "/bin/sh",
+      externalResources: [resource],
+    };
+    assert.equal((await f.evaluate("shell", ["pwd", "ls"])).effect, "ask");
+  }
+  assert.equal(f.calls.length, 0);
   await f.audit();
 });
 

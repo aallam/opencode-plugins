@@ -83,11 +83,12 @@ File approvals apply to the built-in `read` and `edit` tools for existing,
 non-sensitive paths in the current project.
 On stock OpenCode v2.5.1, the plugin can approve compound commands from the
 built-in shell tool, including calls from subagents. It reviews the command and
-working directory after shell hooks run. The working directory must be local
-and inside the project. External-directory requests, background calls, and
-unmatched or unscannable shell invocations keep their native permission
-handling. On other builds, compound approval requires final shell metadata from
-OpenCode.
+working directory after shell hooks run. Commands can cross into another local
+checkout if its directory is covered by `projects` and uses the same reviewer
+configuration. OpenCode still handles any separate external-directory permission
+request. Background calls and unmatched or unscannable shell invocations keep
+their native permission handling. On other builds, compound approval requires
+final shell metadata from OpenCode.
 
 - **`allow`** approves the current request if the action is eligible. OpenCode
   can still require human approval under managed policy.
@@ -151,8 +152,8 @@ option or set it to `false` to hide it again.
 The plugin reviews top-level sessions in opted-in local projects and subagents
 whose entire parent chain uses the same local directory. It sends recent user
 messages from the top-level session within length limits and the resources
-involved in the permission request. Shell reviews include the command and
-working directory.
+involved in the permission request. Shell reviews include the command, working
+directory, and any verified external directory targets.
 Edit reviews include the size of the change and whether it applies to
 every match. Tool output, assistant messages, file contents, and attachments
 stay out of the request.

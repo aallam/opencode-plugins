@@ -55,7 +55,7 @@ function sensitivePath(path) {
   return path.split(sep).some((segment) => sensitiveSegment.test(segment));
 }
 
-async function localPath(project, directory, path) {
+async function canonicalLocalPath(directory, path) {
   if (
     typeof path !== "string" ||
     !path ||
@@ -65,15 +65,21 @@ async function localPath(project, directory, path) {
   )
     return;
   const file = await realpath(resolve(directory, path)).catch(() => undefined);
-  if (file && within(project, file) && !sensitivePath(file)) return file;
+  if (file && !sensitivePath(file)) return file;
 }
 
-async function evaluateEligibility(event, messages, project, directory, readShell) {
+async function localPath(project, directory, path) {
+  const file = await canonicalLocalPath(directory, path);
+  if (file && within(project, file)) return file;
+}
+
+async function evaluateEligibility(event, messages, paths, readShell) {
+  const { project, directory } = paths;
   const tool = toolInvocation(messages, event.source);
   if (event.action === "shell") {
     const input = tool?.name === "shell" ? tool.state.input : undefined;
     if (!input || event.metadata?.reason) return;
-    return shellEligibility(event, input, project, directory, readShell);
+    return shellEligibility(event, input, paths, readShell);
   }
 
   if (tool?.name !== event.action || event.resources.length !== 1) return;
@@ -95,7 +101,8 @@ async function evaluateEligibility(event, messages, project, directory, readShel
   return { eligible: true, details };
 }
 
-async function shellEligibility(event, input, project, directory, readShell) {
+async function shellEligibility(event, input, paths, readShell) {
+  const { project, directory, resolveShellPath } = paths;
   const shell = event.metadata?.shell;
   if (shell === undefined) {
     if (readShell) {
@@ -106,17 +113,30 @@ async function shellEligibility(event, input, project, directory, readShell) {
         !observed.command.trim()
       )
         return;
-      const cwd = await localPath(project, directory, observed.cwd);
-      if (!cwd) return;
+      const external = observed.externalResources ?? [];
+      if (external.length && !boundedStrings(external, 2048)) return;
+      // Stock OpenCode v2.5.1 reports local external directory boundaries as
+      // absolute directory globs. Leave unknown or machine-qualified forms at ask.
+      if (external.some((resource) => !resource.endsWith("/*"))) return;
+      const [cwd, ...destinations] = await Promise.all([
+        resolveShellPath(observed.cwd),
+        ...external.map((resource) => resolveShellPath(resource.slice(0, -1))),
+      ]);
+      if (!cwd || destinations.some((path) => !path)) return;
       return {
         eligible: !input.background,
-        details: { command: observed.command, workingDirectory: cwd },
+        details: {
+          command: observed.command,
+          workingDirectory: cwd,
+          ...(destinations.length ? { externalDirectories: destinations } : {}),
+        },
         stillMatches: () => {
           const current = readShell(event);
           return (
             current?.command === observed.command &&
             current.cwd === observed.cwd &&
-            current.shell === observed.shell
+            current.shell === observed.shell &&
+            current.externalResources === observed.externalResources
           );
         },
       };
@@ -137,16 +157,18 @@ async function shellEligibility(event, input, project, directory, readShell) {
   // OpenCode supplies the command and initial cwd after its shell hooks run.
   if (shell?.local !== true || !Array.isArray(shell.directories)) return;
   if (!boundedStrings([shell.command], 2048) || !shell.command.trim()) return;
-  const paths = [shell.cwd, ...shell.directories];
-  if (!paths.every((path) => typeof path === "string" && isAbsolute(path)))
-    return;
   const resolved = await Promise.all(
-    paths.map((path) => localPath(project, directory, path)),
+    [shell.cwd, ...shell.directories].map(resolveShellPath),
   );
   if (resolved.some((path) => !path)) return;
+  const externalDirectories = resolved.filter((path) => !within(project, path));
   return {
     eligible: !input.background,
-    details: { command: shell.command, workingDirectory: resolved[0] },
+    details: {
+      command: shell.command,
+      workingDirectory: resolved[0],
+      ...(externalDirectories.length ? { externalDirectories } : {}),
+    },
   };
 }
 
@@ -219,6 +241,13 @@ async function approvalScope(location) {
   return { loaded, config, directory, project };
 }
 
+function reviewerFor(config, directory) {
+  return (
+    config.projectOverrides.find((override) => within(override.directory, directory))
+      ?.reviewer ?? config.reviewer
+  );
+}
+
 /**
  * Register the approval RPC and review hook using the Promise SDK.
  * The native adapter supplies shell evidence on supported OpenCode versions.
@@ -226,11 +255,7 @@ async function approvalScope(location) {
 export async function setupApproval(context, { scope, readShell } = {}) {
   const { loaded, config, directory, project } =
     scope ?? (await approvalScope(context.location));
-  const reviewer = project
-    ? (config.projectOverrides.find((override) =>
-        within(override.directory, directory),
-      )?.reviewer ?? config.reviewer)
-    : undefined;
+  const reviewer = project ? reviewerFor(config, directory) : undefined;
   const display = config?.showStatus ? { showStatus: true } : {};
 
   const rpc = await context.rpc.register(ApprovalReview, {
@@ -281,6 +306,21 @@ export async function setupApproval(context, { scope, readShell } = {}) {
     within(root, directory)
       ? root
       : directory;
+  const paths = {
+    project: reviewRoot,
+    directory,
+    async resolveShellPath(path) {
+      if (typeof path !== "string" || !isAbsolute(path)) return;
+      const target = await canonicalLocalPath(directory, path);
+      if (!target || dirname(target) === target) return;
+      if (
+        within(reviewRoot, target) ||
+        (config.projects.some((root) => within(root, target)) &&
+          reviewerFor(config, target) === reviewer)
+      )
+        return target;
+    },
+  };
 
   let inFlight = 0;
   const registration = await context.permission.hook(
@@ -331,8 +371,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
           const scope = await evaluateEligibility(
             event,
             messages,
-            reviewRoot,
-            directory,
+            paths,
             readShell,
           );
           if (!scope) return;

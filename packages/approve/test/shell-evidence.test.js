@@ -36,6 +36,7 @@ test("shell evidence follows the native call and requires local placement", asyn
               ...event,
               action: "external_directory",
               effect: "allow",
+              resources: input.external,
             });
           }
           yield* hooks.permission(event);
@@ -71,10 +72,15 @@ test("shell evidence follows the native call and requires local placement", asyn
     command: "pwd && ls readme.txt",
     cwd: resolve(cwd, "nested"),
     shell: "sh",
+    externalResources: undefined,
   });
   assert.equal(await run({}, { environment: { local: false } }), undefined);
   assert.equal(await run({ workdir: "paired:/fixture" }, undefined), undefined);
-  assert.equal(await run({ external: true }, undefined), undefined);
+  assert.deepEqual(
+    (await run({ external: [resolve(cwd, "../other") + "/*"] }, undefined))
+      .externalResources,
+    [resolve(cwd, "../other") + "/*"],
+  );
   assert.equal(await run({ background: true }, undefined), undefined);
   assert.equal(await run({ otherCall: true }, undefined), undefined);
   assert.equal(await Effect.runPromise(tool.execute(input, call)), undefined);

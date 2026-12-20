@@ -66,11 +66,12 @@ Effect context. At permission evaluation it matches the session, message, and to
 and reads the command and directory after shell hooks have run. It preserves OpenCode's
 native wait and cancel phases, and only applies a verdict if the invocation still matches.
 This adapter is version-gated because the host's runtime working-directory context is
-needed to distinguish local execution from a paired machine. The plugin skips shell review
-if it sees an external-directory request during preparation.
+needed to distinguish local execution from a paired machine. The plugin records any
+external-directory targets while OpenCode handles their permissions. It can review the shell
+request when those destinations are local, opted in, and use the same reviewer configuration.
 
 On other builds, when OpenCode supplies final shell metadata, the plugin verifies
-that the working directory and inferred directory targets are local to the project.
+that the working directory and inferred directory targets are within the review scope.
 Without that metadata, automatic approval requires the permission resource to match
 the complete command from the tool call. Edit reviews include a summary of the change's size
 and whether it applies to every match. File contents, tool output, and
