@@ -151,8 +151,11 @@ option or set it to `false` to hide it again.
 The plugin reviews top-level sessions in opted-in local projects and subagents
 whose entire parent chain uses the same local directory. It sends recent user
 messages from the top-level session within length limits and the resources
-involved in the permission request. Shell reviews include the command, working
-directory, and any verified external directory targets.
+involved in the permission request. Subagent reviews also include recent user
+messages from the subagent session as delegated task context within the same
+length and secret limits, but those messages do not authorize the action.
+Shell reviews include the command, working directory, and any verified
+external directory targets.
 Edit reviews include the size of the change and whether it applies to
 every match. Tool output, assistant messages, file contents, and attachments
 stay out of the request.

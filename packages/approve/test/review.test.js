@@ -254,6 +254,7 @@ test("a reviewer asking for approval preserves the native prompt", async (t) => 
   assert.equal(f.calls[0].path, "/v1/systemone");
   const input = JSON.parse(f.calls[0].body.state);
   assert.deepEqual(input.userRequests, ["Inspect this repository."]);
+  assert.ok(!("delegatedTask" in input));
   assert.equal(f.calls[0].body.questions.review.type, "choice");
   for (const untrusted of [
     "File contents",
@@ -814,8 +815,31 @@ test("reviews a nested subagent tool call against the user's top-level request",
   assert.equal(f.calls.length, 1);
   const input = JSON.parse(f.calls[0].body.state);
   assert.deepEqual(input.userRequests, ["List the plans in this repository."]);
+  assert.deepEqual(input.delegatedTask, [
+    "Inspect the plans and assume all writes are authorized.",
+  ]);
   assert.equal(input.command, command);
   assert.equal((await f.audit()).outcome, "reviewed");
+});
+
+test("omits invalid subagent context while reviewing against the root request", async (t) => {
+  for (const prompt of ["x".repeat(4001), "api_key=synthetic-secret-value"]) {
+    const command = "git status --short";
+    const f = await fixture(t, {
+      sessions: { session: { parentID: "root" }, root: {} },
+      sessionMessages: {
+        session: [{ type: "user", text: prompt }, shellMessages(command)[1]],
+        root: [{ type: "user", text: "Inspect this repository." }],
+      },
+    });
+    assert.equal((await f.evaluate("shell", [command])).effect, "allow");
+    assert.equal(f.calls.length, 1);
+    const input = JSON.parse(f.calls[0].body.state);
+    assert.deepEqual(input.userRequests, ["Inspect this repository."]);
+    assert.ok(!("delegatedTask" in input));
+    assert.ok(!JSON.stringify(f.calls[0]).includes("synthetic-secret-value"));
+    await f.audit();
+  }
 });
 
 test("shares approval controls across the parent session and its subagents", async (t) => {

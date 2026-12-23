@@ -404,6 +404,10 @@ export async function setupApproval(context, { scope, readShell } = {}) {
                 );
           const user = lastUserMessages(userMessages);
           if (!user) return;
+          const delegatedTask =
+            sessionID === rootSessionID
+              ? undefined
+              : lastUserMessages(messages);
           const scope = await evaluateEligibility(
             event,
             messages,
@@ -416,6 +420,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
             reviewer,
             {
               userRequests: user,
+              ...(delegatedTask ? { delegatedTask } : {}),
               action: event.action,
               resources: event.resources,
               ...scope.details,

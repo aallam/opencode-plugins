@@ -63,8 +63,10 @@ marks the configured reviewer. Only requests in the plugin's review scope cross 
 - **Projects.** At startup, the plugin reads user-level `approval-review.json` and registers a
   hook for opted-in local projects. It reviews `read`, `edit`, and `shell` requests.
 - **Sessions.** A subagent must share its top-level session's local directory. The plugin looks up
-  the call in the issuing session and takes recent user text from the top-level session. A single
-  pause setting on the top-level session controls review for the whole group.
+  the call in the issuing session and takes recent user text from the top-level session. Subagent
+  reviews also include recent user text from the issuing session as delegated task context within
+  the same limits, without treating it as user authorization. A single pause setting on the
+  top-level session controls review for the whole group.
 - **Reviewer.** A matching project override selects the endpoint, model, credentials, and policy.
   Without an override, the plugin uses the default reviewer.
 
@@ -72,7 +74,8 @@ marks the configured reviewer. Only requests in the plugin's review scope cross 
 
 | Request | Data sent |
 | --- | --- |
-| All reviewed requests | Review policy, recent user text within length limits, action type, and permission resources |
+| All reviewed requests | Review policy, recent top-level user text within length limits, action type, and permission resources |
+| Subagents | Recent user messages from the subagent session as delegated task context within the same limits |
 | Shell | Command, working directory, and any verified external directory targets |
 | Edit | Change size and whether it applies to every match |
 
