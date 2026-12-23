@@ -1,4 +1,9 @@
-# OpenCode Approval Review
+<h1 align="center">opencode-approve</h1>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@aallam/opencode-approve"><img alt="npm version" src="https://img.shields.io/npm/v/%40aallam%2Fopencode-approve"></a>
+  <a href="https://github.com/aallam/opencode-plugins/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/npm/l/%40aallam%2Fopencode-approve"></a>
+</p>
 
 Let an AI reviewer handle selected OpenCode permission prompts. Choose the
 reviewer, its policy, and the projects that opt in. OpenCode applies its own

@@ -1,4 +1,9 @@
-# OpenCode Archive
+<h1 align="center">opencode-archive</h1>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@aallam/opencode-archive"><img alt="npm version" src="https://img.shields.io/npm/v/%40aallam%2Fopencode-archive"></a>
+  <a href="https://github.com/aallam/opencode-plugins/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/npm/l/%40aallam%2Fopencode-archive"></a>
+</p>
 
 Adds archive and browsing commands to the OpenCode v2 terminal. `/archive` keeps
 the session history and closes its terminal tab.
