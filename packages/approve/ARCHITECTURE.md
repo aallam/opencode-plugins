@@ -100,10 +100,13 @@ Before OpenCode 2.4.2, an unqualified shell working directory used the local Loc
 environment. With newer hosts, missing placement evidence keeps the request at `ask`. The
 plugin can also use final shell metadata when the permission event provides it.
 
-The package uses the OpenCode 2.0 SDK and its matching Effect dependency for
-hosts that load plugin dependencies directly. Newer OpenCode hosts supply their
-own SDK and Effect runtime. The adapter preserves their durable phases and wraps
-the original executor on releases that predate durable tools.
+OpenCode's server loader resolves plugin imports of `effect` and `@opencode/plugin`, including
+`@opencode/plugin/effect`, to virtual modules embedded in the running OpenCode binary. It rejects
+loading them from a plugin's `node_modules` and requires plugins to use the host's modules. The
+package's declared `@opencode/plugin` and `effect` dependencies exist for local scripts, tests, and
+type and module resolution aligned with the target host release; OpenCode does not execute these
+dependencies at runtime. The adapter preserves the host's durable phases and wraps the original
+executor on releases that predate durable tools.
 
 ### Audit log
 

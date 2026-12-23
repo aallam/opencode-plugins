@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { test } from "node:test";
-import { Tool } from "@opencode/schema/tool";
+import { Tool } from "@opencode/plugin/effect";
 import { Context, Effect } from "effect";
 import { registerShellEvidence } from "../shell-evidence.js";
 
@@ -58,7 +58,6 @@ async function fixture(version, { durable = true } = {}) {
             Effect.sync(() => transform({ update: (_, update) => update(tool) })),
         },
       },
-      Tool,
     ),
   );
   if (durable) {
