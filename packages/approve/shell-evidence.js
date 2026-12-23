@@ -6,9 +6,9 @@ const Invocation = Context.Reference("@aallam/opencode-approve/shell", {
   defaultValue: () => undefined,
 });
 
-// OpenCode 2.5.1 can place a local session's cwd on a paired machine.
+// OpenCode can place a local session's cwd on a paired machine.
 // The shell hook does not expose that placement. Read the host's per-call
-// context on this verified version and require it to be present.
+// context on verified versions and require it to be present.
 const WorkingDirectory = Context.Service(
   "@opencode/Environment/CurrentWorkingDirectory",
 );
@@ -58,7 +58,7 @@ export const registerShellEvidence = Effect.fnUntraced(function* (context) {
             const state = {
               call,
               local: local && localWorkdir,
-              background: input?.background,
+              background: input?.background || input?.persistent === true,
             };
             return yield* phases.start(input, call).pipe(
               Effect.provideService(Invocation, state),

@@ -3,7 +3,7 @@
 Let an AI reviewer handle selected OpenCode permission prompts. Choose the
 reviewer, its policy, and the projects that opt in. OpenCode applies its own
 allow and deny rules first. The plugin reviews supported actions that reach
-`ask`. Verified with OpenCode v2.5.1.
+`ask`. Verified with OpenCode v2.5.1 and v2.6.7.
 
 See [how approval review fits into OpenCode’s permission flow](https://github.com/aallam/opencode-plugins/blob/main/packages/approve/ARCHITECTURE.md).
 
@@ -81,9 +81,9 @@ reviewer still follows the plugin's review instructions and response format.
 
 File approvals apply to the built-in `read` and `edit` tools for existing,
 non-sensitive paths in the current project.
-On stock OpenCode v2.5.1, the plugin can approve compound commands from the
-built-in shell tool, including calls from subagents. It reviews the command and
-working directory after shell hooks run. Commands can cross into another local
+On stock OpenCode v2.5.1 and v2.6.7, the plugin can approve compound commands from
+the built-in shell tool, including calls from subagents. It reviews the command
+and working directory after shell hooks run. Commands can cross into another local
 checkout if its directory is covered by `projects` and uses the same reviewer
 configuration. OpenCode still handles any separate external-directory permission
 request. Background calls and unmatched or unscannable shell invocations keep

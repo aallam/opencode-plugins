@@ -116,7 +116,7 @@ async function shellEligibility(event, input, paths, readShell) {
         return;
       const external = observed.externalResources ?? [];
       if (external.length && !boundedStrings(external, 2048)) return;
-      // Stock OpenCode v2.5.1 reports local external directory boundaries as
+      // Supported OpenCode versions report local external directory boundaries as
       // absolute directory globs. Leave unknown or machine-qualified forms at ask.
       if (external.some((resource) => !resource.endsWith("/*"))) return;
       const [cwd, ...destinations] = await Promise.all([
@@ -467,13 +467,14 @@ export async function setupApproval(context, { scope, readShell } = {}) {
 }
 
 const id = "opencode-approve";
+const shellEvidenceVersions = new Set(["2.5.1", "2.6.7"]);
 export default Plugin.define({
   id,
   effect: (context) =>
     Effect.gen(function* () {
       const scope = yield* Effect.promise(() => approvalScope(context.location));
       const readShell =
-        scope.project && context.app.version === "2.5.1"
+        scope.project && shellEvidenceVersions.has(context.app.version)
           ? yield* registerShellEvidence(context)
           : undefined;
       yield* fromPromise({

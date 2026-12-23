@@ -82,6 +82,7 @@ test("shell evidence follows the native call and requires local placement", asyn
     [resolve(cwd, "../other") + "/*"],
   );
   assert.equal(await run({ background: true }, undefined), undefined);
+  assert.equal(await run({ persistent: true }, undefined), undefined);
   assert.equal(await run({ otherCall: true }, undefined), undefined);
   assert.equal(await Effect.runPromise(tool.execute(input, call)), undefined);
 });

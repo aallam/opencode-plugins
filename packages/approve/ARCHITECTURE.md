@@ -81,8 +81,9 @@ File contents, tool output, and attachments stay out of the request. System One 
 
 ### How shell calls are verified
 
-1. **Capture.** On OpenCode v2.5.1, the plugin wraps the built-in shell's start phase and keeps
-   the invocation in the call's Effect context. OpenCode retains its native wait and cancel phases.
+1. **Capture.** On OpenCode v2.5.1 and v2.6.7, the plugin wraps the built-in shell's start phase
+   and keeps the invocation in the call's Effect context. OpenCode retains its native wait and
+   cancel phases.
 2. **Match.** At permission evaluation, the plugin matches the session, message, and tool-call IDs.
    It reads the command and directory after shell hooks have run and checks that the invocation
    still matches before applying the verdict.
