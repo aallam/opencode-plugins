@@ -28,14 +28,21 @@ const BATCH_TURNS = 200;
  */
 export async function discoverClaudeMemory(root: string): Promise<Discovery> {
   const projectsRoot = join(root, "projects");
-  const projects = await readdir(projectsRoot, { withFileTypes: true }).catch(() => []);
   const sources: SourceRef[] = [];
   const skipped: SkippedSource[] = [];
+  const state = { degraded: false };
+  const projects = await readdir(projectsRoot, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      state.degraded = true;
+      skipped.push({ path: projectsRoot, reason: "unreadable" });
+    }
+    return [];
+  });
 
   for (const project of projects) {
     if (!project.isDirectory() || project.isSymbolicLink()) continue;
     const memoryDir = join(projectsRoot, project.name, "memory");
-    for (const path of await walkClaudeMemoryFiles(memoryDir, skipped)) {
+    for (const path of await walkClaudeMemoryFiles(memoryDir, skipped, state)) {
       const info = await lstat(path).catch(() => undefined);
       if (!info) {
         skipped.push({ path, reason: "unreadable" });
@@ -65,6 +72,7 @@ export async function discoverClaudeMemory(root: string): Promise<Discovery> {
   return {
     sources: sources.sort((left, right) => left.path.localeCompare(right.path)),
     skipped,
+    ...(state.degraded ? { degraded: true } : {}),
   };
 }
 
@@ -166,9 +174,16 @@ export function createClaudeMemoryAdapter(options: { root: string }): Adapter {
 /** Discovers top-level and subagent Claude Code JSONL transcripts. */
 export async function discoverClaudeTranscripts(root: string): Promise<Discovery> {
   const projectsRoot = join(root, "projects");
-  const projects = await readdir(projectsRoot, { withFileTypes: true }).catch(() => []);
   const sources: SourceRef[] = [];
   const skipped: SkippedSource[] = [];
+  const state = { degraded: false };
+  const projects = await readdir(projectsRoot, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      state.degraded = true;
+      skipped.push({ path: projectsRoot, reason: "unreadable" });
+    }
+    return [];
+  });
 
   const add = async (path: string) => {
     const info = await lstat(path).catch(() => undefined);
@@ -195,14 +210,26 @@ export async function discoverClaudeTranscripts(root: string): Promise<Discovery
   for (const project of projects) {
     if (!project.isDirectory() || project.isSymbolicLink()) continue;
     const projectDir = join(projectsRoot, project.name);
-    const entries = await readdir(projectDir, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(projectDir, { withFileTypes: true }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        state.degraded = true;
+        skipped.push({ path: projectDir, reason: "unreadable" });
+      }
+      return [];
+    });
     for (const entry of entries) {
       if (entry.isFile() && !entry.isSymbolicLink() && entry.name.endsWith(".jsonl")) {
         await add(join(projectDir, entry.name));
       }
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         const subagents = join(projectDir, entry.name, "subagents");
-        const files = await readdir(subagents, { withFileTypes: true }).catch(() => []);
+        const files = await readdir(subagents, { withFileTypes: true }).catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            state.degraded = true;
+            skipped.push({ path: subagents, reason: "unreadable" });
+          }
+          return [];
+        });
         for (const file of files) {
           if (file.isFile() && !file.isSymbolicLink() && file.name.endsWith(".jsonl")) {
             await add(join(subagents, file.name));
@@ -215,6 +242,7 @@ export async function discoverClaudeTranscripts(root: string): Promise<Discovery
   return {
     sources: sources.sort((left, right) => left.path.localeCompare(right.path)),
     skipped,
+    ...(state.degraded ? { degraded: true } : {}),
   };
 }
 
@@ -240,6 +268,7 @@ export async function* parseClaudeTranscript(
   const start =
     source.size < (source.checkpoint.byteOffset ?? 0) ? 0 : (source.checkpoint.byteOffset ?? 0);
   const startLine = start === 0 ? 0 : (source.checkpoint.lineOffset ?? 0);
+  const resumed = start > 0;
   let project = meta.cwd ? normalizeProject(meta.cwd) : undefined;
   let title: string | undefined;
   let createdMs: number | undefined;
@@ -266,7 +295,7 @@ export async function* parseClaudeTranscript(
     parentId,
     project,
     directory: project,
-    title: title ?? `Claude session ${externalId.slice(0, 8)}`,
+    title: title ?? (resumed ? undefined : `Claude session ${externalId.slice(0, 8)}`),
     createdMs,
     updatedMs,
     metadata: {
@@ -589,8 +618,18 @@ function claudeMemoryLayout(path: string): {
   return { memoryDir, projectDir, slug: basename(projectDir) };
 }
 
-async function walkClaudeMemoryFiles(dir: string, skipped: SkippedSource[]): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+async function walkClaudeMemoryFiles(
+  dir: string,
+  skipped: SkippedSource[],
+  state: { degraded: boolean },
+): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      state.degraded = true;
+      skipped.push({ path: dir, reason: "unreadable" });
+    }
+    return [];
+  });
   const files: string[] = [];
   for (const entry of entries) {
     const path = join(dir, entry.name);
@@ -599,7 +638,7 @@ async function walkClaudeMemoryFiles(dir: string, skipped: SkippedSource[]): Pro
       continue;
     }
     if (entry.isDirectory()) {
-      files.push(...(await walkClaudeMemoryFiles(path, skipped)));
+      files.push(...(await walkClaudeMemoryFiles(path, skipped, state)));
     } else if (entry.isFile() && entry.name.endsWith(".md")) {
       files.push(path);
     }

@@ -209,6 +209,50 @@ describe("scan orchestration", () => {
     expect(store.listSources().find((row) => row.id === retry.id)?.error).toBeNull();
   });
 
+  test("keeps prior records and metadata when a replace source fails before its first batch", async () => {
+    const store = await newStore();
+    const path = join(await tempDir(), "memory.md");
+    await writeFile(path, "old", "utf8");
+    const firstSource = await source(path, "claude-memory");
+    const working = adapter(
+      async () => ({ sources: [firstSource], skipped: [] }),
+      async function* (input) {
+        yield {
+          sourceId: input.id,
+          sessions: [],
+          turns: [turn(input.id, "old")],
+          docs: [],
+          evidence: [],
+          checkpoint: { byteOffset: 3 },
+          stats: { turns: 1 },
+        } satisfies ParseBatch;
+      },
+    );
+    await runScan(store, [working], { scanBudgetMs: 60_000, concurrency: 1 });
+    const beforeSource = store.listSources().find((row) => row.id === firstSource.id);
+    expect(beforeSource).toBeDefined();
+
+    await writeFile(path, "new content", "utf8");
+    const nextSource = await source(path, "claude-memory");
+    const failing = adapter(
+      async () => ({ sources: [nextSource], skipped: [] }),
+      async function* () {
+        throw new Error("crash before first batch");
+      },
+    );
+    const result = await runScan(store, [failing], {
+      scanBudgetMs: 60_000,
+      concurrency: 1,
+    });
+
+    expect(result.errors).toBe(1);
+    expect(store.db.get<{ text: string }>("SELECT text FROM turns")?.text).toBe("old");
+    const afterSource = store.listSources().find((row) => row.id === firstSource.id);
+    expect(afterSource?.error).toContain("crash before first batch");
+    expect(afterSource?.size).toBe(beforeSource?.size);
+    expect(afterSource?.mtimeMs).toBe(beforeSource?.mtimeMs);
+  });
+
   test("deletes sources that disappeared and records skipped candidates", async () => {
     const store = await newStore();
     const firstPath = join(await tempDir(), "first.md");
@@ -245,6 +289,37 @@ describe("scan orchestration", () => {
     expect(result.skipped).toBe(1);
     expect(store.listSources().map((row) => row.id)).toEqual([first.id]);
     expect(store.getMeta("last_scan_skipped")).toContain("/skipped/link");
+  });
+
+  test("does not prune sources when discovery is degraded", async () => {
+    const store = await newStore();
+    const path = join(await tempDir(), "kept.md");
+    await writeFile(path, "kept", "utf8");
+    const kept = await source(path, "claude-memory");
+    const working = adapter(
+      async () => ({ sources: [kept], skipped: [] }),
+      async function* (input) {
+        yield {
+          sourceId: input.id,
+          sessions: [],
+          turns: [turn(input.id, "kept")],
+          docs: [],
+          evidence: [],
+          checkpoint: { byteOffset: 4 },
+          stats: { turns: 1 },
+        } satisfies ParseBatch;
+      },
+    );
+    await runScan(store, [working], { scanBudgetMs: 60_000, concurrency: 1 });
+
+    const degraded = adapter(
+      async () => ({ sources: [], skipped: [], degraded: true }),
+      working.parse,
+    );
+    await runScan(store, [degraded], { scanBudgetMs: 60_000, concurrency: 1 });
+
+    expect(store.listSources().map((row) => row.id)).toEqual([kept.id]);
+    expect(store.db.get<{ n: number }>("SELECT count(*) AS n FROM turns")?.n).toBe(1);
   });
 
   test("keeps vanished sources when pruning is deferred", async () => {

@@ -1,4 +1,5 @@
 import type { Adapter, SkippedSource, SourceKind, SourceRef } from "../adapters/types";
+import { isIndexingPaused } from "./control";
 import type { SourceRow, Store } from "./store";
 
 /** Meta key holding the skipped-path report from the last scan. */
@@ -14,6 +15,7 @@ export interface DiscoveredSource {
 export interface ScanDiscovery {
   sources: DiscoveredSource[];
   skipped: SkippedSource[];
+  degraded: boolean;
 }
 
 /** Progress from one bounded scan slice. */
@@ -42,6 +44,7 @@ const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_REPLACE_KINDS = new Set<SourceKind>([
   "claude-memory",
   "codex-memory",
+  "codex-sqlite",
   "instructions",
 ]);
 
@@ -53,15 +56,18 @@ export async function discoverAll(
   adapters: Adapter[],
   options: ScanOptions = {},
 ): Promise<ScanDiscovery> {
+  let degraded = false;
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
   const byId = new Map<string, DiscoveredSource>();
   const skipped: SkippedSource[] = [];
 
   for (const adapter of adapters) {
     const discovery = await adapter.discover().catch(() => {
+      degraded = true;
       skipped.push({ path: adapter.id, reason: "unreadable" });
-      return { sources: [], skipped: [] };
+      return { sources: [], skipped: [], degraded: true };
     });
+    if (discovery.degraded) degraded = true;
     skipped.push(...discovery.skipped);
     for (const source of discovery.sources) {
       const database = source.kind === "opencode-db" || source.kind === "codex-sqlite";
@@ -89,7 +95,7 @@ export async function discoverAll(
     skipped.push({ path: entry.source.path, reason: "too-many" });
   }
 
-  return { sources: sorted.slice(0, maxFiles), skipped };
+  return { sources: sorted.slice(0, maxFiles), skipped, degraded };
 }
 
 /**
@@ -107,13 +113,19 @@ export async function runScan(
   const budget = options.scanBudgetMs ?? DEFAULT_SCAN_BUDGET_MS;
   const concurrency = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY);
   const replaceKinds = options.replaceKinds ?? DEFAULT_REPLACE_KINDS;
+  const canStartWork = () => !signal?.aborted && !isIndexingPaused(store.db);
+  const interrupted = { done: false, processed: 0, total: 0, skipped: 0, errors: 0 };
+  if (!canStartWork()) return interrupted;
   const discovery = await discoverAll(adapters, options);
+  if (!canStartWork()) return interrupted;
   const stored = new Map(store.listSources().map((row) => [row.id, row]));
   const discoveredIds = new Set(discovery.sources.map((entry) => entry.source.id));
 
-  if (options.pruneMissing !== false) {
+  if (options.pruneMissing !== false && !discovery.degraded) {
     for (const id of stored.keys()) {
-      if (!discoveredIds.has(id)) store.deleteSource(id);
+      if (discoveredIds.has(id)) continue;
+      if (!canStartWork()) return interrupted;
+      store.deleteSource(id);
     }
   }
 
@@ -132,9 +144,10 @@ export async function runScan(
   let errors = 0;
   const worker = async () => {
     while (true) {
-      if (signal?.aborted) return;
       if (index >= pending.length) return;
       if (now() - started >= budget) return;
+      // Finish the current source before pausing so its checkpoint and records agree.
+      if (!canStartWork()) return;
       const entry = pending[index];
       index += 1;
       if (!entry) return;
@@ -146,10 +159,13 @@ export async function runScan(
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
-  store.setMeta("last_scan_at", String(now()));
-  store.setMeta(LAST_SCAN_SKIPPED_KEY, JSON.stringify(discovery.skipped));
+  const active = canStartWork();
+  if (active || processed > 0) {
+    store.setMeta("last_scan_at", String(now()));
+    store.setMeta(LAST_SCAN_SKIPPED_KEY, JSON.stringify(discovery.skipped));
+  }
   return {
-    done: index >= pending.length && !signal?.aborted,
+    done: index >= pending.length && active,
     processed,
     total: pending.length,
     skipped: discovery.skipped.length,
@@ -175,13 +191,7 @@ async function processSource(
         source.mtimeMs < previous.mtimeMs));
   const replace = replaceKinds.has(source.kind) || truncated;
   const effectiveCheckpoint = replace ? {} : checkpoint;
-
-  if (replace) {
-    store.deleteSourceRecords(source.id);
-    store.updateSourceCheckpoint(source.id, {}, {});
-  }
-
-  store.upsertSource({
+  const sourceRow: SourceRow = {
     id: source.id,
     harness: source.harness,
     kind: source.kind,
@@ -190,9 +200,16 @@ async function processSource(
     size: source.size,
     checkpoint: effectiveCheckpoint,
     lastIndexedMs: previous?.lastIndexedMs ?? null,
-    error: previous?.error ?? null,
+    error: null,
     stats: previous?.stats ?? {},
-  });
+  };
+  let committedSource = false;
+  const commitSource = () => {
+    if (committedSource) return;
+    if (replace) store.deleteSourceRecords(source.id);
+    store.upsertSource(sourceRow);
+    committedSource = true;
+  };
 
   try {
     let batches = 0;
@@ -201,6 +218,7 @@ async function processSource(
       signal,
     )) {
       store.transaction(() => {
+        commitSource();
         for (const session of batch.sessions) store.upsertSession(session);
         store.upsertTurns(batch.turns);
         store.upsertDocs(batch.docs);
@@ -211,10 +229,17 @@ async function processSource(
       await new Promise<void>((resolve) => setImmediate(resolve));
       if (signal?.aborted) break;
     }
-    if (batches === 0) store.updateSourceCheckpoint(source.id, effectiveCheckpoint, {});
+    if (batches === 0) {
+      store.transaction(() => {
+        commitSource();
+        store.updateSourceCheckpoint(source.id, effectiveCheckpoint, {});
+      });
+    }
     return false;
   } catch (error) {
-    store.setSourceError(source.id, describeError(error));
+    const message = describeError(error);
+    if (previous) store.setSourceError(source.id, message);
+    else store.upsertSource({ ...sourceRow, error: message });
     return true;
   }
 }

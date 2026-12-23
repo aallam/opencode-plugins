@@ -7,5 +7,5 @@ export default defineConfig({
   dts: true,
   clean: true,
   sourcemap: true,
-  external: ["@opencode/plugin", "bun:sqlite", "node:sqlite"],
+  external: ["@opencode/plugin", "bun:sqlite", "node:sqlite", "re2-wasm"],
 });

@@ -10,6 +10,8 @@ import {
   parseCodexMemory,
 } from "../src/adapters/codex";
 import type { Adapter, ParseBatch, SourceRef } from "../src/adapters/types";
+import { runScan } from "../src/index/scan";
+import { openStore } from "../src/index/store";
 import { openSqlite, openSqliteReadOnly } from "../src/runtime/sqlite";
 
 const fixtureRoot = fileURLToPath(new URL("./fixtures/codex-memory/", import.meta.url));
@@ -182,6 +184,44 @@ describe("Codex memory adapter", () => {
     expect(
       docs.some((doc) => doc.sourcePath.endsWith("raw_memories.md") && doc.id.includes("thread-1")),
     ).toBe(false);
+  });
+
+  test("refreshes the SQLite thread map and removes deleted rows", async () => {
+    const root = await copyFixture();
+    const adapter = createCodexMemoryAdapter({ root });
+    const initial = await adapter.discover();
+    expect(initial.sources.some((source) => source.path.includes("rollout_summaries"))).toBe(true);
+
+    await createMemoryDb(root);
+    const refreshed = await adapter.discover();
+    expect(refreshed.sources.some((source) => source.kind === "codex-sqlite")).toBe(true);
+    expect(refreshed.sources.some((source) => source.path.includes("rollout_summaries"))).toBe(
+      false,
+    );
+
+    const opened = await openStore(join(root, "index.db"));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const store = opened.store;
+    try {
+      await runScan(store, [adapter], { scanBudgetMs: 60_000, concurrency: 1 });
+      expect(
+        store.db.get("SELECT 1 AS present FROM docs WHERE id = ?", ["codex:thread:thread-1:raw"]),
+      ).toBeDefined();
+
+      const db = await openSqlite(join(root, "memories_1.sqlite"));
+      expect(db.ok).toBe(true);
+      if (!db.ok) return;
+      db.db.run("DELETE FROM stage1_outputs WHERE thread_id = ?", ["thread-1"]);
+      db.db.close();
+
+      await runScan(store, [adapter], { scanBudgetMs: 60_000, concurrency: 1 });
+      expect(
+        store.db.get("SELECT 1 AS present FROM docs WHERE id = ?", ["codex:thread:thread-1:raw"]),
+      ).toBeUndefined();
+    } finally {
+      store.close();
+    }
   });
 
   test("does not modify the source database", async () => {

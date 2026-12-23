@@ -1,12 +1,12 @@
 import { boundResult, hashId } from "../bounded";
 import { messagesInput } from "./schemas";
 import {
+  assertSessionAllowed,
   boundCitation,
   fail,
   normalizeSessionId,
   ok,
   parseCitation,
-  parseJson,
   rejectChildSession,
   requireStore,
   type MemoryTool,
@@ -51,6 +51,7 @@ export function memoryMessagesTool(deps: ToolDeps): MemoryTool {
         if (context.signal.aborted) throw new Error("memory read aborted");
 
         const sessionID = normalizeSessionId(args.sessionID ?? context.sessionID);
+        assertSessionAllowed(store, deps, sessionID);
         const queryHash = hashId([sessionID, args.role ?? "", args.query ?? "", args.order]);
         const cursor = decodeCursor(args.cursor, queryHash, sessionID);
         const descending = args.order === "newest";
@@ -87,43 +88,77 @@ export function memoryMessagesTool(deps: ToolDeps): MemoryTool {
         }
         if (rows.length > scanned) hasMoreRows = true;
 
-        const payload: Record<string, unknown> = {
-          sessionID,
-          scanned,
-          matched: matches.length,
-          returned: matches.length,
-          stop: matches.length >= args.limit ? "limit" : hasMoreRows ? "scan" : "end",
-          turns: matches.map(({ row, text }) => toTurn(row, text)),
-        };
-        const nextSeq = lastSeq ?? cursor?.lastSeq;
-        if (hasMoreRows && nextSeq !== undefined) {
-          payload.nextCursor = encodeCursor({ sessionID, lastSeq: nextSeq, queryHash });
-        }
-
-        const bound = boundResult(payload);
-        if (!bound.trimmed) return ok(payload);
-        const parsed = parseJson<Record<string, unknown> | undefined>(bound.content, undefined);
-        if (parsed && Array.isArray(parsed.turns) && parsed.turns.length > 0) {
-          const turns = parsed.turns as { seq?: unknown }[];
-          const last = turns[turns.length - 1]?.seq;
-          return ok({
-            ...parsed,
-            returned: turns.length,
-            stop: "limit",
-            trimmed: true,
-            ...(typeof last === "number"
-              ? { nextCursor: encodeCursor({ sessionID, lastSeq: last, queryHash }) }
+        const buildPayload = (count: number, overrideText?: string): Record<string, unknown> => {
+          const kept = matches.slice(0, count);
+          const lastMatch = kept[kept.length - 1];
+          const finalSeq =
+            lastMatch?.row.seq ?? (count === 0 ? lastSeq : undefined) ?? cursor?.lastSeq;
+          const more = matches.length > count || hasMoreRows;
+          const stop =
+            count > 0 && more
+              ? "limit"
+              : matches.length >= args.limit
+                ? "limit"
+                : hasMoreRows
+                  ? "scan"
+                  : "end";
+          return {
+            sessionID,
+            scanned,
+            matched: matches.length,
+            returned: count,
+            stop,
+            turns: kept.map(({ row, text }, index) =>
+              toTurn(row, index === count - 1 && overrideText !== undefined ? overrideText : text),
+            ),
+            ...(more && finalSeq !== undefined
+              ? { nextCursor: encodeCursor({ sessionID, lastSeq: finalSeq, queryHash }) }
               : {}),
-          });
+          };
+        };
+        const budget = { maxBytes: 40 * 1024 - 64 };
+        let count = matches.length;
+        let payload = buildPayload(count);
+        while (count > 0 && boundResult(payload, budget).trimmed) {
+          count -= 1;
+          payload = buildPayload(count);
         }
+        if (count === 0 && matches.length > 0) {
+          const first = matches[0];
+          if (!first) return ok(buildPayload(0));
+          const base = buildPayload(1);
+          const fullText = first.text;
+          let low = 0;
+          let high = fullText.length;
+          let best = "";
+          while (low <= high) {
+            const middle = Math.floor((low + high) / 2);
+            const candidate = buildPayload(1, fullText.slice(0, middle));
+            if (boundResult(candidate, budget).trimmed) high = middle - 1;
+            else {
+              best = fullText.slice(0, middle);
+              low = middle + 1;
+            }
+          }
+          payload = {
+            ...base,
+            turns: [toTurn(first.row, best)],
+            trimmed: true,
+            stop: matches.length > 1 || hasMoreRows ? "limit" : "end",
+            ...(matches.length > 1 || hasMoreRows
+              ? { nextCursor: encodeCursor({ sessionID, lastSeq: first.row.seq, queryHash }) }
+              : {}),
+          };
+          return ok(payload);
+        }
+        if (count < matches.length) payload = { ...payload, trimmed: true };
+        if (!boundResult(payload, budget).trimmed) return ok(payload);
         return ok({
-          sessionID,
-          scanned,
-          matched: 0,
-          returned: 0,
-          stop: "end",
+          ...payload,
           turns: [],
+          returned: 0,
           trimmed: true,
+          ...(payload.nextCursor ? { nextCursor: payload.nextCursor } : {}),
         });
       } catch (error) {
         return fail(error);

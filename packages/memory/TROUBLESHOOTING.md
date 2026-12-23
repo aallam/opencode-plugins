@@ -19,12 +19,18 @@ other process or wait for the next poll.
 **Search returns `coverage.capped`.** The candidate window or the regex time budget was reached. Use
 a more specific query, project scope, or literal matching.
 
+**The index is larger than expected.** Check `memory_sources` and `opencode-memory status` for
+`size` and `index.paused`. The default `maxIndexBytes` budget prunes oldest transcript turns and
+reclaims free pages; curated docs stay indexed. Lower `maxIndexBytes` or `maxStoredTextBytes` to
+shrink further, or run `opencode-memory purge` and `resume` to rebuild from sources.
+
 ## Reset the index
 
-Stop every OpenCode process, delete the derived index, and start OpenCode again:
+Stop every OpenCode process, delete the derived index and its SQLite sidecars, and start OpenCode
+again:
 
 ```sh
-rm ~/.cache/opencode-memory/index.db
+rm ~/.cache/opencode-memory/index.db ~/.cache/opencode-memory/index.db-wal ~/.cache/opencode-memory/index.db-shm
 ```
 
 The next run rebuilds the index from the source stores. Source data is never touched.

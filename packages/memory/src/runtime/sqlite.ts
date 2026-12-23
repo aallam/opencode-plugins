@@ -1,3 +1,6 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
 /** A value SQLite can bind directly. */
 export type SqlValue = string | number | bigint | null | Uint8Array;
 
@@ -125,6 +128,15 @@ export async function openSqlite(path: string): Promise<OpenResult> {
 
 /** Opens an existing SQLite file with query-only enforcement and a short busy timeout. */
 export async function openSqliteReadOnly(path: string): Promise<OpenResult> {
+  return openExistingSqlite(path, true);
+}
+
+/** Opens an existing index for control updates, without creating or migrating it. */
+export async function openSqliteReadWrite(path: string): Promise<OpenResult> {
+  return openExistingSqlite(path, false);
+}
+
+async function openExistingSqlite(path: string, readOnly: boolean): Promise<OpenResult> {
   if (path === ":memory:") {
     return { ok: false, reason: "in-memory database (:memory:) has no file to read" };
   }
@@ -136,17 +148,19 @@ export async function openSqliteReadOnly(path: string): Promise<OpenResult> {
   try {
     if (isBunRuntime()) {
       const mod = await import("bun:sqlite");
-      db = makeDb(bunPrimitives(new mod.Database(path, { readonly: true })));
+      db = makeDb(bunPrimitives(new mod.Database(path, { readonly: readOnly, create: false })));
     } else {
       const mod = await loadNodeSqlite();
-      db = makeDb(nodePrimitives(new mod.DatabaseSync(path, { readOnly: true })));
+      const url = pathToFileURL(resolve(path));
+      url.searchParams.set("mode", "rw");
+      db = makeDb(nodePrimitives(new mod.DatabaseSync(readOnly ? path : url.href, { readOnly })));
     }
   } catch (error) {
     return { ok: false, reason: `cannot open ${path}: ${describeError(error)}` };
   }
 
   try {
-    db.exec("PRAGMA query_only = 1");
+    if (readOnly) db.exec("PRAGMA query_only = 1");
     db.exec("PRAGMA busy_timeout = 500");
     db.get("SELECT count(*) AS n FROM sqlite_master");
   } catch (error) {

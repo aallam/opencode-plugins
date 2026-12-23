@@ -28,6 +28,8 @@ export interface SkippedSource {
 export interface Discovery {
   sources: SourceRef[];
   skipped: SkippedSource[];
+  /** True when required discovery roots could not be fully enumerated. */
+  degraded?: boolean;
 }
 
 /** One discovered file or database that an adapter can parse. */

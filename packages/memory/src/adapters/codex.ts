@@ -3,6 +3,7 @@ import { basename, join, relative, sep } from "node:path";
 import { hashId } from "../bounded";
 import { normalizeProject } from "../paths";
 import { openSqliteReadOnly } from "../runtime/sqlite";
+import { sqliteSourceFingerprint } from "./database";
 import { readJsonlHead, readJsonlLines } from "./jsonl";
 import type {
   Adapter,
@@ -33,6 +34,7 @@ export async function discoverCodexMemory(
   const sqliteThreads = options.sqliteThreads ?? (await readSqliteThreads(sqlitePath));
   const sources: SourceRef[] = [];
   const skipped: SkippedSource[] = [];
+  const state = { degraded: false };
 
   const addFile = async (path: string, kind: "codex-memory") => {
     const info = await lstat(path).catch((error: unknown) => {
@@ -67,7 +69,13 @@ export async function discoverCodexMemory(
   }
 
   const rolloutDir = join(memories, "rollout_summaries");
-  const rollouts = await readdir(rolloutDir, { withFileTypes: true }).catch(() => []);
+  const rollouts = await readdir(rolloutDir, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      state.degraded = true;
+      skipped.push({ path: rolloutDir, reason: "unreadable" });
+    }
+    return [];
+  });
   for (const entry of rollouts) {
     if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith(".md")) continue;
     const path = join(rolloutDir, entry.name);
@@ -100,7 +108,7 @@ export async function discoverCodexMemory(
   }
 
   const extensionRoot = join(memories, "extensions");
-  for (const path of await walkMarkdown(extensionRoot, skipped)) {
+  for (const path of await walkMarkdown(extensionRoot, skipped, state)) {
     await addFile(path, "codex-memory");
   }
 
@@ -108,13 +116,14 @@ export async function discoverCodexMemory(
   if (sqlite?.isSymbolicLink()) {
     skipped.push({ path: sqlitePath, reason: "symlink" });
   } else if (sqlite?.isFile()) {
+    const fingerprint = await sqliteSourceFingerprint(sqlitePath);
     sources.push({
       id: "codex-sqlite:memories",
       harness: "codex",
       kind: "codex-sqlite",
       path: sqlitePath,
-      mtimeMs: sqlite.mtimeMs,
-      size: sqlite.size,
+      mtimeMs: fingerprint.mtimeMs,
+      size: fingerprint.size,
       checkpoint: { maxGeneratedAt: 0 },
     });
   }
@@ -122,6 +131,7 @@ export async function discoverCodexMemory(
   return {
     sources: sources.sort((left, right) => left.path.localeCompare(right.path)),
     skipped,
+    ...(state.degraded ? { degraded: true } : {}),
   };
 }
 
@@ -172,14 +182,13 @@ export async function* parseCodexMemory(
 
 /** Creates a read-only Codex memory adapter for a Codex root. */
 export function createCodexMemoryAdapter(options: { root: string }): Adapter {
-  let threads: Promise<Map<string, number>> | undefined;
-  const getThreads = () => (threads ??= readSqliteThreads(join(options.root, "memories_1.sqlite")));
+  const getThreads = () => readSqliteThreads(join(options.root, "memories_1.sqlite"));
 
   return {
     id: "codex-memory",
     discover: async () => discoverCodexMemory(options.root, { sqliteThreads: await getThreads() }),
     parse: async function* (source, signal) {
-      const sqliteThreads = await getThreads();
+      const sqliteThreads = source.kind === "codex-sqlite" ? undefined : await getThreads();
       yield* parseCodexMemory(source, signal, { sqliteThreads });
     },
   };
@@ -189,6 +198,7 @@ export function createCodexMemoryAdapter(options: { root: string }): Adapter {
 export async function discoverCodexTranscripts(root: string): Promise<Discovery> {
   const sources: SourceRef[] = [];
   const skipped: SkippedSource[] = [];
+  const state = { degraded: false };
   const add = async (path: string) => {
     const info = await lstat(path).catch(() => undefined);
     if (!info) {
@@ -212,12 +222,13 @@ export async function discoverCodexTranscripts(root: string): Promise<Discovery>
   };
 
   for (const directory of [join(root, "sessions"), join(root, "archived_sessions")]) {
-    for (const path of await walkJsonl(directory, skipped)) await add(path);
+    for (const path of await walkJsonl(directory, skipped, state)) await add(path);
   }
 
   return {
     sources: sources.sort((left, right) => left.path.localeCompare(right.path)),
     skipped,
+    ...(state.degraded ? { degraded: true } : {}),
   };
 }
 
@@ -249,6 +260,7 @@ export async function* parseCodexTranscript(
   let lastByteOffset =
     source.size < (source.checkpoint.byteOffset ?? 0) ? 0 : (source.checkpoint.byteOffset ?? 0);
   let lastLineNumber = lastByteOffset === 0 ? 0 : (source.checkpoint.lineOffset ?? 0);
+  const resumed = lastByteOffset > 0;
   let turns: TurnRow[] = [];
   let stats: Record<string, number> = {};
   const seen = new Map<string, true>();
@@ -271,7 +283,7 @@ export async function* parseCodexTranscript(
     externalId: threadId,
     project,
     directory: project,
-    title: title ?? `Codex session ${threadId.slice(0, 8)}`,
+    title: title ?? (resumed ? undefined : `Codex session ${threadId.slice(0, 8)}`),
     createdMs,
     updatedMs,
     metadata: {
@@ -1123,8 +1135,18 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-async function walkMarkdown(root: string, skipped: SkippedSource[]): Promise<string[]> {
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+async function walkMarkdown(
+  root: string,
+  skipped: SkippedSource[],
+  state: { degraded: boolean },
+): Promise<string[]> {
+  const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      state.degraded = true;
+      skipped.push({ path: root, reason: "unreadable" });
+    }
+    return [];
+  });
   const paths: string[] = [];
   for (const entry of entries) {
     const path = join(root, entry.name);
@@ -1133,7 +1155,7 @@ async function walkMarkdown(root: string, skipped: SkippedSource[]): Promise<str
       continue;
     }
     if (entry.isDirectory()) {
-      paths.push(...(await walkMarkdown(path, skipped)));
+      paths.push(...(await walkMarkdown(path, skipped, state)));
     } else if (entry.isFile() && entry.name.endsWith(".md")) {
       paths.push(path);
     }
@@ -1141,8 +1163,18 @@ async function walkMarkdown(root: string, skipped: SkippedSource[]): Promise<str
   return paths;
 }
 
-async function walkJsonl(root: string, skipped: SkippedSource[]): Promise<string[]> {
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+async function walkJsonl(
+  root: string,
+  skipped: SkippedSource[],
+  state: { degraded: boolean },
+): Promise<string[]> {
+  const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      state.degraded = true;
+      skipped.push({ path: root, reason: "unreadable" });
+    }
+    return [];
+  });
   const paths: string[] = [];
   for (const entry of entries) {
     const path = join(root, entry.name);
@@ -1151,7 +1183,7 @@ async function walkJsonl(root: string, skipped: SkippedSource[]): Promise<string
       continue;
     }
     if (entry.isDirectory()) {
-      paths.push(...(await walkJsonl(path, skipped)));
+      paths.push(...(await walkJsonl(path, skipped, state)));
     } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
       paths.push(path);
     }

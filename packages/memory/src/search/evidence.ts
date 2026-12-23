@@ -1,6 +1,7 @@
-import { basename } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import type { EvidenceRow, Store } from "../index/store";
 import { parseCitation, parseJson } from "../json";
+import { normalizeProject } from "../paths";
 
 /** How a provenance pointer resolved against the cold index. */
 export type EvidenceStatus = "indexed" | "session-indexed" | "not-indexed" | "unresolved";
@@ -31,12 +32,14 @@ interface DocEvidenceTarget {
   source_line: number | null;
   body: string;
   citation: string;
+  project: string | null;
 }
 
 interface TurnCitationRow {
   id: string;
   session_id: string;
   citation: string;
+  session_project: string | null;
 }
 
 /**
@@ -45,7 +48,7 @@ interface TurnCitationRow {
  */
 export function resolveEvidence(store: Store, docId: string): ResolvedEvidence {
   const doc = store.db.get<DocEvidenceTarget>(
-    `SELECT id, harness, kind, source_path, source_line, body, citation
+    `SELECT id, harness, kind, source_path, source_line, body, citation, project
      FROM docs WHERE id = ?`,
     [docId],
   );
@@ -116,23 +119,35 @@ function isPresent(value: string | null | undefined): value is string {
 function reverseMemoryCitations(store: Store, doc: DocEvidenceTarget): EvidenceHit[] {
   if (!doc.source_path) return [];
   const sourceName = basename(doc.source_path);
+  const docPath = normalizeProject(doc.source_path);
+  const docProject = doc.project ? normalizeProject(doc.project) : undefined;
   const start = doc.source_line ?? 1;
   const end = start + Math.max(0, doc.body.split("\n").length - 1);
   const rows = store.db.all<TurnCitationRow>(
-    `SELECT id, session_id, citation FROM turns
-     WHERE harness = 'codex' AND instr(citation, 'memoryCitation') > 0
-       AND instr(lower(citation), lower(?)) > 0
-     ORDER BY time_ms DESC, id ASC`,
+    `SELECT t.id, t.session_id, t.citation, s.project AS session_project
+     FROM turns t LEFT JOIN sessions s ON s.id = t.session_id
+     WHERE t.harness = 'codex' AND instr(t.citation, 'memoryCitation') > 0
+       AND instr(lower(t.citation), lower(?)) > 0
+     ORDER BY t.time_ms DESC, t.id ASC`,
     [sourceName],
   );
 
   const hits: EvidenceHit[] = [];
   for (const row of rows) {
+    const sessionProject = row.session_project ? normalizeProject(row.session_project) : undefined;
     const citation = parseCitation(row.citation);
     const entries = memoryCitationEntries(citation?.memoryCitation);
     for (const entry of entries) {
       const path = typeof entry.path === "string" ? entry.path : undefined;
-      if (!path || basename(path).toLowerCase() !== sourceName.toLowerCase()) continue;
+      if (!path) continue;
+      const sameProject =
+        docProject !== undefined &&
+        sessionProject !== undefined &&
+        normalizeProject(docProject) === normalizeProject(sessionProject);
+      const pathMatches = isAbsolute(path)
+        ? normalizeProject(path) === docPath
+        : basename(path).toLowerCase() === sourceName.toLowerCase() && sameProject;
+      if (!pathMatches) continue;
       const range = entryRange(entry);
       if (!range) continue;
       if (range.start > end || range.end < start) continue;

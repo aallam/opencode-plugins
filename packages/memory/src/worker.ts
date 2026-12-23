@@ -13,7 +13,9 @@ const port = parentPort;
 const { options, opencodeDbPath, projectRoots } = workerData as WorkerConfig;
 const logger = createLogger({ path: options.logPath, enabled: options.debug });
 logger.info(`index worker ${threadId} started`);
-const storeResult = await openStore(options.storePath);
+const storeResult = await openStore(options.storePath, {
+  maxStoredTextBytes: options.maxStoredTextBytes,
+});
 const store = storeResult.ok ? storeResult.store : undefined;
 if (!storeResult.ok) logger.error(`store unavailable: ${storeResult.reason}`);
 if (store && !store.fts5) logger.warn("SQLite FTS5 is unavailable; search is degraded");
@@ -27,6 +29,7 @@ const writer = store
         fullScanIntervalMs: options.fullScanIntervalMs,
         maxSourceBytes: options.maxSourceBytes,
         leaseTtlMs: options.writerLeaseTtlMs,
+        maxIndexBytes: options.maxIndexBytes,
       },
       logger,
     )

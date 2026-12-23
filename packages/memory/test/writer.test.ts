@@ -1,8 +1,10 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Adapter, ParseBatch, SourceRef } from "../src/adapters/types";
+import { updateIndexing } from "../src/cli/control";
 import { openStore, type Store } from "../src/index/store";
 import { createWriter, type Writer } from "../src/index/writer";
 import { createLogger } from "../src/log";
@@ -53,6 +55,76 @@ afterEach(async () => {
 });
 
 describe("background writer", () => {
+  test("drains the current source, skips new work while paused, and resumes from the checkpoint", async () => {
+    const store = await newStore();
+    const dir = await tempDir();
+    const first = join(dir, "first.md");
+    const second = join(dir, "second.md");
+    await writeFile(first, "one");
+    await writeFile(second, "two");
+    const sources = [
+      { ...(await source(first)), mtimeMs: 2 },
+      { ...(await source(second)), mtimeMs: 1 },
+    ];
+    let releaseFirst = () => {};
+    const firstMayFinish = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const parsed: string[] = [];
+    let discoveries = 0;
+    const adapter: Adapter = {
+      id: "test",
+      discover: async () => {
+        discoveries += 1;
+        return { sources, skipped: [] };
+      },
+      parse: async function* (input) {
+        parsed.push(input.path);
+        if (input.path === first) await firstMayFinish;
+        yield {
+          sourceId: input.id,
+          sessions: [],
+          turns: [],
+          docs: [],
+          evidence: [],
+          checkpoint: { byteOffset: input.size },
+          stats: {},
+        };
+      },
+    };
+    const writer = createWriter(
+      store,
+      [adapter],
+      { scanIntervalMs: 25, concurrency: 1 },
+      createLogger({ path: join(dir, "recall.log"), enabled: false }),
+    );
+    writers.push(writer);
+    try {
+      await updateIndexing(store.path, true);
+      writer.start();
+      await sleep(50);
+      expect(discoveries).toBe(0);
+
+      await updateIndexing(store.path, false);
+      await vi.waitFor(() => expect(parsed).toEqual([first]), { timeout: 2_000 });
+      await updateIndexing(store.path, true);
+      releaseFirst();
+      await vi.waitFor(() =>
+        expect(writer.status()).toMatchObject({ paused: true, indexing: false }),
+      );
+      expect(store.listSources()).toHaveLength(1);
+      expect(store.listSources()[0]?.checkpoint?.byteOffset).toBe(3);
+      expect(parsed).toEqual([first]);
+
+      await updateIndexing(store.path, false);
+      await vi.waitFor(() => expect(store.listSources()).toHaveLength(2), { timeout: 2_000 });
+      expect(parsed).toEqual([first, second]);
+      expect(writer.status().paused).toBe(false);
+    } finally {
+      releaseFirst();
+    }
+  });
+
   test("runs a scan slice and reports status", async () => {
     const store = await newStore();
     const dir = await tempDir();

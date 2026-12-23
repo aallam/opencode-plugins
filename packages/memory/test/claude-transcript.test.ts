@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,8 @@ import {
   parseClaudeTranscript,
 } from "../src/adapters/claude";
 import type { Adapter, ParseBatch, SourceRef } from "../src/adapters/types";
+import { runScan } from "../src/index/scan";
+import { openStore } from "../src/index/store";
 import { claudeProjectSlug } from "../src/paths";
 
 const fixtureRoot = fileURLToPath(new URL("./fixtures/claude-transcript/", import.meta.url));
@@ -154,6 +156,58 @@ describe("Claude transcript adapter", () => {
 
     const batches = await parseSource(source);
     expect(batches[0]?.sessions[0]?.project).toBe("/Users/fixture");
+  });
+
+  test("preserves session title and creation time when appending a reply", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-memory-transcript-"));
+    dirs.push(dir);
+    const projectDir = join(dir, "projects", "-Users-fixture");
+    await mkdir(projectDir, { recursive: true });
+    const path = join(projectDir, "session.jsonl");
+    const firstLine = JSON.stringify({
+      type: "user",
+      sessionId: "meta-1",
+      uuid: "u1",
+      timestamp: "2026-01-02T03:00:00.000Z",
+      cwd: "/Users/fixture",
+      message: { role: "user", content: "first message" },
+    });
+    await writeFile(path, `${firstLine}\n`, "utf8");
+    const opened = await openStore(join(dir, "index.db"));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const store = opened.store;
+    try {
+      const adapter = createClaudeTranscriptAdapter({ root: dir });
+      await runScan(store, [adapter], { scanBudgetMs: 60_000, concurrency: 1 });
+      const before = store.db.get<{
+        title: string;
+        created_ms: number;
+        updated_ms: number;
+      }>("SELECT title, created_ms, updated_ms FROM sessions WHERE id = ?", ["claude:meta-1"]);
+      expect(before).toBeDefined();
+
+      const secondLine = JSON.stringify({
+        type: "assistant",
+        sessionId: "meta-1",
+        uuid: "a1",
+        timestamp: "2026-01-02T03:00:05.000Z",
+        cwd: "/Users/fixture",
+        message: { role: "assistant", content: [{ type: "text", text: "reply" }] },
+      });
+      await appendFile(path, `${secondLine}\n`, "utf8");
+      await runScan(store, [adapter], { scanBudgetMs: 60_000, concurrency: 1 });
+      const after = store.db.get<{
+        title: string;
+        created_ms: number;
+        updated_ms: number;
+      }>("SELECT title, created_ms, updated_ms FROM sessions WHERE id = ?", ["claude:meta-1"]);
+      expect(after?.title).toBe(before?.title);
+      expect(after?.created_ms).toBe(before?.created_ms);
+      expect(after?.updated_ms).toBe(Date.parse("2026-01-02T03:00:05.000Z"));
+    } finally {
+      store.close();
+    }
   });
 
   test("matches the Claude project slug for a directory", () => {

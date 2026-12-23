@@ -9,6 +9,8 @@ describe("plugin options", () => {
     expect(options.primary).toBe(true);
     expect(options.global).toBe(true);
     expect(options.maxSourceBytes).toBe(32 * 1024 * 1024);
+    expect(options.maxStoredTextBytes).toBe(256 * 1024);
+    expect(options.maxIndexBytes).toBe(512 * 1024 * 1024);
     expect(options.scanIntervalMs).toBe(30_000);
     expect(options.fullScanIntervalMs).toBe(300_000);
     expect(options.storePath.endsWith("/opencode-memory/index.db")).toBe(true);
@@ -22,6 +24,8 @@ describe("plugin options", () => {
       primary: false,
       global: false,
       maxSourceBytes: 1_024,
+      maxStoredTextBytes: 2_048,
+      maxIndexBytes: 4_096,
       scanIntervalMs: 5_000,
     });
     expect(warnings).toEqual([]);
@@ -31,6 +35,8 @@ describe("plugin options", () => {
     expect(options.primary).toBe(false);
     expect(options.global).toBe(false);
     expect(options.maxSourceBytes).toBe(1_024);
+    expect(options.maxStoredTextBytes).toBe(2_048);
+    expect(options.maxIndexBytes).toBe(4_096);
     expect(options.scanIntervalMs).toBe(5_000);
   });
 

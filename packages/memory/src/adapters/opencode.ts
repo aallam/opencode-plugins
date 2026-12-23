@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { hashId } from "../bounded";
 import { normalizeProject } from "../paths";
 import { openSqliteReadOnly } from "../runtime/sqlite";
+import { sqliteSourceFingerprint } from "./database";
 import type {
   Adapter,
   Discovery,
@@ -19,15 +20,18 @@ const SCHEMA_TABLES = ["session_v2", "session_message", "session_part"] as const
 export async function discoverOpencode(dbPath: string): Promise<Discovery> {
   const path = resolve(dbPath);
   const skipped: SkippedSource[] = [];
+  let degraded = false;
   const info = await lstat(path).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      degraded = true;
       skipped.push({ path, reason: "unreadable" });
     }
     return undefined;
   });
-  if (!info) return { sources: [], skipped };
+  if (!info) return { sources: [], skipped, ...(degraded ? { degraded: true } : {}) };
   if (info.isSymbolicLink()) return { sources: [], skipped: [{ path, reason: "symlink" }] };
   if (!info.isFile()) return { sources: [], skipped };
+  const fingerprint = await sqliteSourceFingerprint(path);
 
   return {
     sources: [
@@ -36,8 +40,8 @@ export async function discoverOpencode(dbPath: string): Promise<Discovery> {
         harness: "opencode",
         kind: "opencode-db",
         path,
-        mtimeMs: info.mtimeMs,
-        size: info.size,
+        mtimeMs: fingerprint.mtimeMs,
+        size: fingerprint.size,
         checkpoint: {},
       },
     ],

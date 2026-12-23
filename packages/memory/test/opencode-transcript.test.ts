@@ -134,6 +134,35 @@ describe("OpenCode transcript adapter", () => {
     expect(next[0]?.stats.sessions).toBe(0);
   });
 
+  test("detects WAL-only database changes", async () => {
+    const path = await newDb();
+    const wal = await openSqlite(path);
+    expect(wal.ok).toBe(true);
+    if (!wal.ok) return;
+    wal.db.exec("PRAGMA journal_mode = WAL");
+    wal.db.close();
+
+    const before = (await discoverOpencode(path)).sources[0];
+    expect(before).toBeDefined();
+
+    const writer = await openSqlite(path);
+    expect(writer.ok).toBe(true);
+    if (!writer.ok) return;
+    try {
+      writer.db.exec("PRAGMA wal_autocheckpoint = 0");
+      writer.db.run(
+        `INSERT INTO session_v2 (id, parent_id, directory, title, time_created, time_updated, time_archived, agent, model)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["ses_wal", null, "/Users/fixture", "WAL session", 4_000, 4_000, null, null, null],
+      );
+      const after = (await discoverOpencode(path)).sources[0];
+      expect(after).toBeDefined();
+      expect(after?.mtimeMs !== before?.mtimeMs || after?.size !== before?.size).toBe(true);
+    } finally {
+      writer.db.close();
+    }
+  });
+
   test("does not modify the source database", async () => {
     const path = await newDb();
     const before = createHash("sha1")

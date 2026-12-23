@@ -154,6 +154,31 @@ describe("resolveEvidence", () => {
     expect(JSON.stringify(resolved.related)).not.toContain("Page body");
   });
 
+  test("does not cross-attribute reverse evidence by basename across projects", async () => {
+    const { store } = await fixture();
+    seedSession(store, { id: "codex:other", harness: "codex", project: "/Users/other" });
+    seedTurn(store, {
+      sessionId: "codex:other",
+      harness: "codex",
+      project: "/Users/other",
+      role: "assistant",
+      text: "I used another MEMORY.md",
+      citation: { memoryCitation: { entries: [{ path: "MEMORY.md", line: 2 }] } },
+    });
+    const docId = seedDoc(store, {
+      harness: "codex",
+      kind: "memory-group",
+      title: "Fixture memory",
+      body: Array.from({ length: 5 }, (_, index) => `line ${index + 1}`).join("\n"),
+      project: "/Users/fixture",
+      sourcePath: "/Users/fixture/.codex/memories/MEMORY.md",
+      sourceLine: 1,
+    });
+
+    const resolved = resolveEvidence(store, docId);
+    expect(resolved.evidence).toEqual([]);
+  });
+
   test("adds reverse evidence from a Codex memory citation", async () => {
     const { store } = await fixture();
     seedSession(store, { id: "codex:thread-2", harness: "codex" });

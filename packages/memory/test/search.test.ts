@@ -346,6 +346,102 @@ describe("search", () => {
     expect(response.results).toHaveLength(1);
   });
 
+  test("rejects cross-project targets when global search is disabled", async () => {
+    const store = await newStore();
+    seedTurn(store, { session: "sa", text: "cache", project: "/Users/fixture" });
+    seedTurn(store, {
+      session: "other",
+      text: "cache",
+      project: "/Users/other",
+    });
+
+    await expect(
+      search(
+        store,
+        { query: "cache", scope: "project", project: "/Users/other" },
+        { global: false, project: "/Users/fixture", directory: "/Users/fixture" },
+      ),
+    ).rejects.toThrow("project is outside the current project");
+    await expect(
+      search(
+        store,
+        { query: "cache", scope: "session", sessionID: "opencode:other" },
+        { global: false, project: "/Users/fixture", directory: "/Users/fixture" },
+      ),
+    ).rejects.toThrow("session is outside the current project");
+  });
+
+  test("resolves relative directory inputs against the session directory", async () => {
+    const store = await newStore();
+    const id = seedTurn(store, {
+      session: "sa",
+      text: "nested marker",
+      project: "/Users/fixture/sub",
+    });
+    const response = await search(
+      store,
+      { query: "marker", directory: "." },
+      { project: "/Users/fixture", directory: "/Users/fixture", global: true },
+    );
+    expect(response.results.map((hit) => hit.id)).toEqual([id]);
+  });
+
+  test("regex search completes safely for nested quantifiers", async () => {
+    const store = await newStore();
+    seedTurn(store, { session: "sa", text: `${"a".repeat(2_000)}!` });
+    const response = await search(store, {
+      query: "(a+)+$",
+      match: "regex",
+      scope: "project",
+      project: "/Users/fixture",
+    });
+    expect(response.results).toEqual([]);
+  });
+
+  test("cursor rejects reuse with a different context session", async () => {
+    const store = await newStore();
+    for (let index = 0; index < 3; index += 1) {
+      seedTurn(store, { session: "sa", text: `session item ${index}` });
+      seedTurn(store, { session: "sb", text: `session item ${index}` });
+    }
+    const first = await search(
+      store,
+      { query: "session item", scope: "session", limit: 1 },
+      { sessionID: "sa", project: "/Users/fixture" },
+    );
+    expect(first.nextCursor).toBeDefined();
+    await expect(
+      search(
+        store,
+        { query: "session item", scope: "session", limit: 1, cursor: first.nextCursor },
+        { sessionID: "sb", project: "/Users/fixture" },
+      ),
+    ).rejects.toThrow("cursor does not match");
+  });
+
+  test("paginates consistently past the old fetch window", async () => {
+    const store = await newStore();
+    for (let index = 0; index < 620; index += 1) {
+      seedTurn(store, {
+        session: "many",
+        text: `item ${index}`,
+        role: index % 4 === 0 ? "user" : "assistant",
+        kind: index % 5 === 0 ? "tool-output" : "message",
+        ...(index % 5 === 0 ? { toolName: "read" } : {}),
+      });
+    }
+    const ids = new Set<string>();
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const response = await search(store, { query: "item", limit: 50, cursor });
+      for (const hit of response.results) ids.add(hit.id);
+      cursor = response.nextCursor;
+      pages += 1;
+    } while (cursor && pages < 40);
+    expect(ids.size).toBe(620);
+  });
+
   test("falls back to substring search without FTS5", async () => {
     const store = await newStore({ fts5: false });
     seedTurn(store, { session: "sa", text: "retry without fts" });

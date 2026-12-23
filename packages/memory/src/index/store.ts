@@ -1,8 +1,12 @@
+import { statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { SqliteDb } from "../runtime/sqlite";
 import { hasFts5, isBusyError, openSqlite } from "../runtime/sqlite";
+import { DEFAULT_MAX_STORED_TEXT_BYTES } from "../options";
+import { isIndexingPaused } from "./control";
 import { FTS_TABLE, migrate, SCHEMA_VERSION } from "./schema";
+import { limitStoredText } from "./size";
 
 /** Resume position for an incrementally parsed source. */
 export interface SourceCheckpoint {
@@ -124,6 +128,7 @@ export interface Store {
   acquireWriterLease(owner: string, ttlMs: number): boolean;
   renewWriterLease(owner: string, ttlMs: number): boolean;
   releaseWriterLease(owner: string): void;
+  enforceIndexBudget(maxBytes: number): number;
   close(): void;
 }
 
@@ -174,7 +179,8 @@ function ftsRowid(db: SqliteDb, recordId: string): number {
   );
 }
 
-function insertTurn(db: SqliteDb, fts5: boolean, row: TurnRow): void {
+function insertTurn(db: SqliteDb, fts5: boolean, row: TurnRow, maxStoredTextBytes: number): void {
+  const text = limitStoredText(row.text, maxStoredTextBytes);
   db.run(
     `INSERT INTO turns (
       id, source_id, session_id, harness, seq, role, kind, tool_name, time_ms, text,
@@ -204,7 +210,7 @@ function insertTurn(db: SqliteDb, fts5: boolean, row: TurnRow): void {
       row.kind,
       row.toolName ?? null,
       row.timeMs ?? null,
-      row.text,
+      text,
       row.project ?? null,
       row.directory ?? null,
       json(row.citation),
@@ -216,19 +222,13 @@ function insertTurn(db: SqliteDb, fts5: boolean, row: TurnRow): void {
     db.run(
       `INSERT OR REPLACE INTO search_fts (rowid, record_id, layer, harness, project, title, body, tool_name)
        VALUES (?, ?, 'turn', ?, ?, '', ?, ?)`,
-      [
-        ftsRowid(db, row.id),
-        row.id,
-        row.harness,
-        row.project ?? null,
-        row.text,
-        row.toolName ?? null,
-      ],
+      [ftsRowid(db, row.id), row.id, row.harness, row.project ?? null, text, row.toolName ?? null],
     );
   }
 }
 
-function insertDoc(db: SqliteDb, fts5: boolean, row: DocRow): void {
+function insertDoc(db: SqliteDb, fts5: boolean, row: DocRow, maxStoredTextBytes: number): void {
+  const storedBody = limitStoredText(row.body, maxStoredTextBytes);
   db.run(
     `INSERT INTO docs (
       id, source_id, harness, kind, title, description, body, project, source_path,
@@ -254,7 +254,7 @@ function insertDoc(db: SqliteDb, fts5: boolean, row: DocRow): void {
       row.kind,
       row.title,
       row.description ?? null,
-      row.body,
+      storedBody,
       row.project ?? null,
       row.sourcePath,
       row.sourceLine ?? null,
@@ -265,7 +265,7 @@ function insertDoc(db: SqliteDb, fts5: boolean, row: DocRow): void {
   );
 
   if (fts5) {
-    const body = row.description ? `${row.description}\n${row.body}` : row.body;
+    const body = row.description ? `${row.description}\n${storedBody}` : storedBody;
     db.run(
       `INSERT OR REPLACE INTO search_fts (rowid, record_id, layer, harness, project, title, body, tool_name)
        VALUES (?, ?, 'doc', ?, ?, ?, ?, NULL)`,
@@ -314,7 +314,7 @@ interface EvidenceDbRow {
   label: string;
 }
 
-function createStore(path: string, db: SqliteDb, fts5: boolean): Store {
+function createStore(path: string, db: SqliteDb, fts5: boolean, maxStoredTextBytes: number): Store {
   let depth = 0;
   const tx = <T>(fn: () => T): T => {
     const savepoint = depth === 0 ? undefined : `opencode_memory_sp_${depth}`;
@@ -482,9 +482,17 @@ function createStore(path: string, db: SqliteDb, fts5: boolean): Store {
           parent_id = excluded.parent_id,
           project = excluded.project,
           directory = excluded.directory,
-          title = excluded.title,
-          created_ms = excluded.created_ms,
-          updated_ms = excluded.updated_ms,
+          title = COALESCE(sessions.title, excluded.title),
+          created_ms = CASE
+            WHEN sessions.created_ms IS NULL THEN excluded.created_ms
+            WHEN excluded.created_ms IS NULL THEN sessions.created_ms
+            ELSE MIN(sessions.created_ms, excluded.created_ms)
+          END,
+          updated_ms = CASE
+            WHEN sessions.updated_ms IS NULL THEN excluded.updated_ms
+            WHEN excluded.updated_ms IS NULL THEN sessions.updated_ms
+            ELSE MAX(sessions.updated_ms, excluded.updated_ms)
+          END,
           turn_count = COALESCE(?, sessions.turn_count),
           metadata = excluded.metadata`,
         [
@@ -509,7 +517,7 @@ function createStore(path: string, db: SqliteDb, fts5: boolean): Store {
       if (rows.length === 0) return;
       const sessionIds = [...new Set(rows.map((row) => row.sessionId))];
       tx(() => {
-        for (const row of rows) insertTurn(db, fts5, row);
+        for (const row of rows) insertTurn(db, fts5, row, maxStoredTextBytes);
         for (const sessionId of sessionIds) {
           db.run(
             "UPDATE sessions SET turn_count = (SELECT count(*) FROM turns WHERE session_id = ?) WHERE id = ?",
@@ -522,7 +530,7 @@ function createStore(path: string, db: SqliteDb, fts5: boolean): Store {
     upsertDocs(rows) {
       if (rows.length === 0) return;
       tx(() => {
-        for (const row of rows) insertDoc(db, fts5, row);
+        for (const row of rows) insertDoc(db, fts5, row, maxStoredTextBytes);
       });
     },
 
@@ -563,6 +571,7 @@ function createStore(path: string, db: SqliteDb, fts5: boolean): Store {
     acquireWriterLease(owner, ttlMs) {
       try {
         return tx(() => {
+          if (isIndexingPaused(db)) return false;
           const now = Date.now();
           const current = db.get<{ owner: string; expires_ms: number }>(
             "SELECT owner, expires_ms FROM writer_lease WHERE id = 1",
@@ -599,6 +608,82 @@ function createStore(path: string, db: SqliteDb, fts5: boolean): Store {
       db.run("DELETE FROM writer_lease WHERE id = 1 AND owner = ?", [owner]);
     },
 
+    enforceIndexBudget(maxBytes) {
+      const allocated = () => {
+        const pageSize = Number(db.get<{ page_size: number }>("PRAGMA page_size")?.page_size ?? 0);
+        const pages = Number(db.get<{ page_count: number }>("PRAGMA page_count")?.page_count ?? 0);
+        return pageSize * pages;
+      };
+      const totalBytes = () => {
+        if (path === ":memory:") return allocated();
+        let total = 0;
+        let found = false;
+        for (const file of [path, `${path}-wal`, `${path}-shm`]) {
+          try {
+            total += statSync(file).size;
+            found = true;
+          } catch {
+            // Sidecar files are optional.
+          }
+        }
+        return found ? total : allocated();
+      };
+      let removed = 0;
+      let rounds = 0;
+      while (totalBytes() > maxBytes && rounds < 10_000) {
+        rounds += 1;
+        const ids = db
+          .all<{ id: string }>(
+            "SELECT id FROM turns ORDER BY coalesce(time_ms, 0) ASC, id ASC LIMIT 500",
+          )
+          .map((row) => row.id);
+        if (ids.length === 0) break;
+        const placeholders = ids.map(() => "?").join(", ");
+        tx(() => {
+          if (fts5) {
+            db.run(
+              `DELETE FROM search_fts WHERE rowid IN (
+                 SELECT rowid FROM search_fts_rows WHERE record_id IN (${placeholders})
+               )`,
+              ids,
+            );
+            db.run(`DELETE FROM search_fts_rows WHERE record_id IN (${placeholders})`, ids);
+          }
+          db.run(`DELETE FROM doc_evidence WHERE turn_id IN (${placeholders})`, ids);
+          db.run(`DELETE FROM turns WHERE id IN (${placeholders})`, ids);
+          db.run(
+            "UPDATE sessions SET turn_count = (SELECT count(*) FROM turns WHERE session_id = sessions.id)",
+          );
+        });
+        removed += ids.length;
+        try {
+          db.exec("PRAGMA incremental_vacuum(1000)");
+        } catch {
+          // Compaction is best effort; pruning still frees logical space.
+        }
+        try {
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        } catch {
+          try {
+            db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+          } catch {
+            // Checkpointing is best effort under concurrent readers.
+          }
+        }
+      }
+      if (removed > 0) {
+        const previous = Number(
+          db.get<{ value: string }>("SELECT value FROM meta WHERE key = ?", ["pruned_turns_total"])
+            ?.value ?? 0,
+        );
+        db.run(
+          "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+          ["pruned_turns_total", String(previous + removed)],
+        );
+      }
+      return removed;
+    },
+
     close() {
       db.close();
     },
@@ -608,6 +693,7 @@ function createStore(path: string, db: SqliteDb, fts5: boolean): Store {
 /** Optional capabilities used by tests and degraded runtimes. */
 export interface OpenStoreOptions {
   fts5?: boolean;
+  maxStoredTextBytes?: number;
 }
 
 /** Opens or creates the derived store at an absolute path. */
@@ -631,14 +717,26 @@ export async function openStore(
     opened.db.exec("PRAGMA busy_timeout = 5000");
     opened.db.exec("PRAGMA journal_mode = WAL");
     opened.db.exec("PRAGMA synchronous = NORMAL");
+    opened.db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+    opened.db.exec("PRAGMA journal_size_limit = 67108864");
+    opened.db.exec("PRAGMA wal_autocheckpoint = 1000");
     const existingFts =
       opened.db.get(
         "SELECT 1 AS present FROM sqlite_master WHERE name = ? AND type IN ('table', 'view')",
         [FTS_TABLE],
       ) !== undefined;
     const fts5 = options.fts5 === false ? existingFts : (options.fts5 ?? hasFts5(opened.db));
-    migrate(opened.db, { fts5 });
-    return { ok: true, store: createStore(target, opened.db, fts5) };
+    const migrated = migrate(opened.db, { fts5 });
+    if (migrated) opened.db.exec("VACUUM");
+    return {
+      ok: true,
+      store: createStore(
+        target,
+        opened.db,
+        fts5,
+        options.maxStoredTextBytes ?? DEFAULT_MAX_STORED_TEXT_BYTES,
+      ),
+    };
   } catch (error) {
     opened.db.close();
     return { ok: false, reason: describeError(error) };

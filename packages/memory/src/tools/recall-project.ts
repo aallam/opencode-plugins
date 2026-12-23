@@ -1,4 +1,5 @@
 import { hashId } from "../bounded";
+import { parseJsonObject } from "../json";
 import { claudeProjectSlug, isWithin, normalizeProject } from "../paths";
 import type { Store } from "../index/store";
 import type { SqlValue } from "../runtime/sqlite";
@@ -8,10 +9,10 @@ import {
   firstLine,
   ok,
   parseCitation,
-  parseJson,
   projectPredicate,
   rejectChildSession,
   requireStore,
+  requireToolProject,
   type MemoryTool,
   type ToolDeps,
   type ToolResult,
@@ -95,9 +96,9 @@ export function memoryProjectTool(deps: ToolDeps): MemoryTool {
         const args = projectInput.parse(input);
         const store = requireStore(deps);
         if (context.signal.aborted) throw new Error("memory read aborted");
-        const projectInputValue = args.project ?? deps.project ?? deps.directory;
-        if (!projectInputValue) throw new Error("project is required");
-        const project = normalizeProject(projectInputValue);
+        const project = requireToolProject(deps, args.project ?? deps.project ?? deps.directory);
+        if (!project) throw new Error("project is required");
+        const includeGlobal = args.includeGlobal && deps.options.global !== false;
 
         const index = deps.index?.() ?? {
           ready: store.getMeta("last_scan_at") !== undefined,
@@ -120,7 +121,7 @@ export function memoryProjectTool(deps: ToolDeps): MemoryTool {
           if (doc.kind !== "memory-index") continue;
           const citation = parseCitation(doc.citation);
           if (Array.isArray(citation?.pageIDs)) {
-            for (const id of citation.pageIDs) {
+            for (const id of citation.pageIDs.slice(0, 500)) {
               if (typeof id === "string") pageIDs.add(id);
             }
           }
@@ -133,7 +134,7 @@ export function memoryProjectTool(deps: ToolDeps): MemoryTool {
           );
         }
 
-        if (args.includeGlobal) {
+        if (includeGlobal) {
           candidates.push(
             ...docs(store, "d.harness = 'codex' AND d.kind = 'memory-summary'", [])
               .filter((doc) => PROFILE_SECTIONS.has(doc.title))
@@ -156,7 +157,7 @@ export function memoryProjectTool(deps: ToolDeps): MemoryTool {
               if (doc.project) {
                 return isWithin(doc.project, project) || isWithin(project, doc.project);
               }
-              return parseCitation(doc.citation)?.scope === "global";
+              return includeGlobal && parseCitation(doc.citation)?.scope === "global";
             })
             .map((doc) => toDocItem(doc, "instructions")),
         );
@@ -201,7 +202,7 @@ export function memoryProjectTool(deps: ToolDeps): MemoryTool {
           [...projectPredicate(project, "sessions").params, args.limit],
         );
         sections.recentSessions = sessions.map((session) => {
-          const metadata = parseJson<Record<string, unknown>>(session.metadata, {});
+          const metadata = parseJsonObject(session.metadata);
           return {
             id: session.id,
             title: session.title ?? session.id,

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { migrate, SCHEMA_VERSION } from "../src/index/schema";
+import { collectIndexSize } from "../src/index/size";
 import {
   openStore,
   type DocRow,
@@ -23,7 +24,10 @@ function tempDir(): string {
   return dir;
 }
 
-async function newStoreAt(path: string, options: { fts5?: boolean } = {}): Promise<Store> {
+async function newStoreAt(
+  path: string,
+  options: { fts5?: boolean; maxStoredTextBytes?: number } = {},
+): Promise<Store> {
   const opened = await openStore(path, options);
   expect(opened.ok).toBe(true);
   if (!opened.ok) throw new Error(opened.reason);
@@ -200,51 +204,94 @@ describe("index schema", () => {
     }
   });
 
-  test("upserts turns into the FTS index", async () => {
+  test("upserts turns into the contentless FTS index", async () => {
     const store = await newStore();
     store.upsertTurns([turn("turn:1", "ECONNREFUSED retry with backoff")]);
 
     const rows = store.db.all<{ record_id: string }>(
-      "SELECT record_id FROM search_fts WHERE search_fts MATCH ?",
+      `SELECT f.record_id FROM search_fts
+       JOIN search_fts_rows f ON f.rowid = search_fts.rowid
+       WHERE search_fts MATCH ?`,
       ["econnrefused"],
     );
     expect(rows).toEqual([{ record_id: "turn:1" }]);
   });
 
-  test("keeps FTS rows addressable when updating a version 2 index", async () => {
+  test("rebuilds an older schema index instead of preserving stale rows", async () => {
     const path = join(tempDir(), "index.db");
     const legacy = await newStoreAt(path);
-    legacy.upsertTurns([
-      turn("turn:1", "obsolete"),
-      turn("turn:2", "retained", { sourceId: "source:2" }),
-    ]);
+    legacy.upsertTurns([turn("turn:1", "obsolete")]);
     legacy.upsertDocs([doc("doc:1")]);
-    const search = (store: Store, query: string) =>
-      store.db.all<{ rowid: number; record_id: string }>(
-        "SELECT rowid, record_id FROM search_fts WHERE search_fts MATCH ? ORDER BY record_id",
-        [query],
-      );
-    const originalTurn = search(legacy, "obsolete");
-    const originalDoc = search(legacy, "retry");
-    const retained = search(legacy, "retained");
     legacy.setMeta("test-checkpoint", "preserved");
-    legacy.db.exec("DROP TABLE IF EXISTS search_fts_rows");
-    legacy.db.exec("PRAGMA user_version = 2");
+    legacy.db.exec("PRAGMA user_version = 3");
     legacy.close();
 
     const store = await newStoreAt(path);
-    expect(store.getMeta("test-checkpoint")).toBe("preserved");
-    expect(search(store, "obsolete")).toEqual(originalTurn);
-    expect(search(store, "retry")).toEqual(originalDoc);
+    expect(store.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(store.getMeta("test-checkpoint")).toBeUndefined();
+    expect(store.db.get<{ n: number }>("SELECT count(*) AS n FROM turns")?.n).toBe(0);
+    expect(store.db.get<{ n: number }>("SELECT count(*) AS n FROM docs")?.n).toBe(0);
 
     store.upsertTurns([turn("turn:1", "replacement")]);
-    store.upsertDocs([{ ...doc("doc:1"), title: "Budget", description: null, body: "limits" }]);
-    expect(search(store, "obsolete OR retry")).toEqual([]);
-    expect(search(store, "replacement")).toEqual(originalTurn);
-    expect(search(store, "limits")).toEqual(originalDoc);
+    expect(
+      store.db.all(
+        "SELECT f.record_id FROM search_fts JOIN search_fts_rows f ON f.rowid = search_fts.rowid WHERE search_fts MATCH ?",
+        ["replacement"],
+      ),
+    ).toEqual([{ record_id: "turn:1" }]);
+  });
 
-    store.deleteSourceRecords("source:1");
-    expect(search(store, "replacement OR limits OR retained")).toEqual(retained);
+  test("truncates oversized stored records on a UTF-8 boundary", async () => {
+    const store = await newStoreAt(join(tempDir(), "index.db"), { maxStoredTextBytes: 1024 });
+    store.upsertTurns([turn("turn:1", "é".repeat(5_000))]);
+    store.upsertDocs([doc("doc:1")].map((row) => ({ ...row, body: "x".repeat(5_000) })));
+
+    const turnText = store.db.get<{ text: string }>("SELECT text FROM turns WHERE id = ?", [
+      "turn:1",
+    ])?.text;
+    const docBody = store.db.get<{ body: string }>("SELECT body FROM docs WHERE id = ?", [
+      "doc:1",
+    ])?.body;
+    expect(Buffer.byteLength(turnText ?? "", "utf8")).toBeLessThanOrEqual(1024);
+    expect(turnText).toContain("[truncated]");
+    expect(Buffer.byteLength(docBody ?? "", "utf8")).toBeLessThanOrEqual(1024);
+    expect(docBody).toContain("[truncated]");
+  });
+
+  test("enforces an index size budget by pruning oldest turns and keeping docs", async () => {
+    const store = await newStore();
+    store.upsertSource(source());
+    store.upsertSession(session());
+    const turns = Array.from({ length: 1_200 }, (_, index) =>
+      turn(`turn:${index}`, `item ${index} ${"x".repeat(200)}`, { seq: index, timeMs: index }),
+    );
+    store.upsertTurns(turns);
+    store.upsertDocs([doc("doc:1")]);
+    const before = await collectIndexSize(store.db, store.path);
+    const target = Math.floor((before.disk?.totalBytes ?? before.allocatedBytes) * 0.6);
+    const removed = store.enforceIndexBudget(target);
+
+    expect(removed).toBeGreaterThan(0);
+    expect(removed).toBeLessThan(1_200);
+    expect(store.db.get("SELECT 1 AS present FROM turns WHERE id = ?", ["turn:0"])).toBeUndefined();
+    expect(
+      store.db.get("SELECT 1 AS present FROM turns WHERE id = ?", ["turn:1199"]),
+    ).toBeDefined();
+    expect(store.db.get("SELECT 1 AS present FROM docs WHERE id = ?", ["doc:1"])).toBeDefined();
+    expect(Number(store.getMeta("pruned_turns_total"))).toBe(removed);
+  });
+
+  test("sets incremental auto-vacuum and bounded WAL settings on fresh stores", async () => {
+    const store = await newStore();
+    expect(Number(store.db.get<{ auto_vacuum: number }>("PRAGMA auto_vacuum")?.auto_vacuum)).toBe(
+      2,
+    );
+    expect(
+      Number(
+        store.db.get<{ journal_size_limit: number }>("PRAGMA journal_size_limit")
+          ?.journal_size_limit,
+      ),
+    ).toBe(67_108_864);
   });
 
   test("opens and writes when FTS5 is unavailable", async () => {
@@ -271,7 +318,10 @@ describe("index schema", () => {
     const reopened = await newStoreAt(path, { fts5: false });
     expect(reopened.fts5).toBe(true);
     expect(
-      reopened.db.all("SELECT record_id FROM search_fts WHERE search_fts MATCH ?", ["retry"]),
+      reopened.db.all(
+        "SELECT f.record_id FROM search_fts JOIN search_fts_rows f ON f.rowid = search_fts.rowid WHERE search_fts MATCH ?",
+        ["retry"],
+      ),
     ).toEqual([{ record_id: "turn:1" }]);
   });
 
@@ -284,9 +334,10 @@ describe("index schema", () => {
     const reopened = await newStoreAt(path);
     expect(reopened.fts5).toBe(true);
     expect(
-      reopened.db.all("SELECT record_id FROM search_fts WHERE search_fts MATCH ?", [
-        "econnrefused",
-      ]),
+      reopened.db.all(
+        "SELECT f.record_id FROM search_fts JOIN search_fts_rows f ON f.rowid = search_fts.rowid WHERE search_fts MATCH ?",
+        ["econnrefused"],
+      ),
     ).toEqual([{ record_id: "turn:1" }]);
   });
 

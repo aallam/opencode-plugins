@@ -71,20 +71,27 @@ The package exports `"."`; there is no v1 `./server` entry.
 
 ## Options
 
-| Option           | Default                                                | Meaning                                                                                                 |
-| ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `nudge`          | `true`                                                 | Add one short sentinel line that tells the agent the memory tools exist. No memory body is injected.    |
-| `primary`        | `true`                                                 | Hide the seven tools from child sessions and reject child-session tool calls.                           |
-| `global`         | `true`                                                 | Allow `scope: "global"` searches. When false, searches default to the current project.                  |
-| `storePath`      | `~/.cache/opencode-memory/index.db`                    | Derived SQLite index path.                                                                              |
-| `opencodeDbPath` | `OPENCODE_DB` or `~/.local/share/opencode/opencode.db` | OpenCode v2 history database.                                                                           |
-| `claudeRoot`     | `~/.claude`                                            | Claude Code root.                                                                                       |
-| `codexRoot`      | `~/.codex`                                             | Codex root.                                                                                             |
-| `maxSourceBytes` | `33554432`                                             | Skip discovered non-database sources larger than this. SQLite history databases are read incrementally. |
-| `debug`          | `false` or `RECALL_DEBUG=1`                            | Write metadata-only debug logs to `~/.cache/opencode-memory/recall.log`.                                |
+| Option               | Default                                                | Meaning                                                                                                                                                |
+| -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `nudge`              | `true`                                                 | Add one short sentinel line that tells the agent the memory tools exist. No memory body is injected.                                                   |
+| `primary`            | `true`                                                 | Hide the seven tools from child sessions and reject child-session tool calls.                                                                          |
+| `global`             | `true`                                                 | Allow global scope. When false, recall, session, project, and lookup tools are restricted to the current project.                                      |
+| `storePath`          | `~/.cache/opencode-memory/index.db`                    | Derived SQLite index path.                                                                                                                             |
+| `opencodeDbPath`     | `OPENCODE_DB` or `~/.local/share/opencode/opencode.db` | OpenCode v2 history database.                                                                                                                          |
+| `claudeRoot`         | `~/.claude`                                            | Claude Code root.                                                                                                                                      |
+| `codexRoot`          | `~/.codex`                                             | Codex root.                                                                                                                                            |
+| `maxSourceBytes`     | `33554432`                                             | Skip discovered non-database sources larger than this. SQLite history databases are read incrementally.                                                |
+| `maxStoredTextBytes` | `262144`                                               | Maximum stored bytes for one turn text or document body. Larger values are truncated with a marker; source files keep the full text.                   |
+| `maxIndexBytes`      | `536870912`                                            | Maximum total derived-index bytes including WAL and shared-memory files. Oldest transcript turns are pruned when exceeded; curated docs are preserved. |
+| `debug`              | `false` or `RECALL_DEBUG=1`                            | Write metadata-only debug logs to `~/.cache/opencode-memory/recall.log`.                                                                               |
 
 Advanced options: `scanIntervalMs` (default `30000`), `fullScanIntervalMs` (default `300000`),
 `writerLeaseTtlMs` (default `30000`), and `logPath`.
+
+The index stores one bounded copy of each record. Full-text search uses a contentless FTS index so
+record bodies are not duplicated, WAL and free pages are bounded with incremental vacuum and
+checkpointing, and a schema upgrade rebuilds the derived index instead of carrying old rows forward.
+Source histories and memory files remain the source of truth.
 
 ## Tools
 
@@ -141,7 +148,9 @@ running or were cancelled before indexing.
 
 ### `memory_sources`
 
-Report index and source metadata. It never returns source content.
+Report index size, pause state, and source metadata. Size metrics include SQLite
+allocation, reusable space, and the database and sidecar files on disk. The tool
+never returns source content.
 
 ```json
 { "verbose": false }
@@ -165,33 +174,47 @@ seconds, processes changed sources in bounded slices, and leaves a resumable che
 Searches work against the partial index while cold indexing continues.
 
 Call `memory_sources` to check progress. It reports `index.ready`, `index.indexing`,
-`index.lastScanAt`, the writer lease, per-source counts and any source errors.
+`index.paused`, `index.lastScanAt`, the writer lease, per-source counts and any source errors.
 
 The first run over a large Codex or Claude corpus can take minutes. Later runs only process changed
 sources.
 
-## Status CLI
+## Index controls and metrics
 
-Check the index without opening a session:
+With the CLI installed, control the writer and check metrics without opening a session.
+
+```sh
+opencode-memory pause
+opencode-memory status
+opencode-memory status --json
+opencode-memory resume
+```
+
+Run the CLI without a global install by using `npx`.
 
 ```sh
 npx --yes --package @aallam/opencode-memory@latest opencode-memory status
-npx --yes --package @aallam/opencode-memory@latest opencode-memory status --json
-npx --yes --package @aallam/opencode-memory@latest opencode-memory status --progress
 ```
 
-Or install it globally for a shorter command:
+Pause is saved in the selected index and survives OpenCode restarts. Writers finish any
+source they already started and skip new work while paused. Recall stays available over the
+existing index. After resume, the next scan picks up changes from the saved checkpoints.
+The controls require an initialized, file-backed index and apply to workers running a plugin
+version that supports them.
 
-```sh
-npm install -g @aallam/opencode-memory
-opencode-memory status
-```
-
-`--progress` compares current source discovery with stored file checkpoints and errors to estimate
+`status` shows disk usage (database, WAL, and shared memory), SQLite allocation and reusable
+space, record counts, the last scan, and source errors. Add `--progress` to compare current
+source discovery with stored file checkpoints and errors to estimate
 file coverage. Databases are reported separately so a lagging SQLite checkpoint is not counted as a
 completed file. It is approximate, takes longer, and uses the default source roots plus the current
-directory for instruction discovery; custom plugin options are not read. Use `--store <path>` for a
-non-default index path.
+directory for instruction discovery. Custom plugin options are ignored by CLI discovery.
+Use `--store <path>` with any command for a non-default index path.
+
+Run `opencode-memory purge` to clear the derived index. The command displays the target
+path and asks you to type `purge` in an interactive terminal. After confirmation it pauses
+indexing, waits for the current writer to finish, and clears the index and its checkpoints.
+It then tries to reclaim disk space. Source histories and memory files are kept.
+Indexing stays paused until you run `opencode-memory resume`, which rebuilds from the sources.
 
 ## Privacy and safety
 

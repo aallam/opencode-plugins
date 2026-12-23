@@ -26,8 +26,8 @@ export function resolveOpencodeDb(options: OpencodeDbOptions = {}): string {
 }
 
 /** Resolves a path and removes a trailing separator, except at the root. */
-export function normalizeProject(value: string): string {
-  const resolved = resolve(value);
+export function normalizeProject(value: string, base?: string): string {
+  const resolved = base ? resolve(base, value) : resolve(value);
   if (resolved === sep) return resolved;
   return resolved.endsWith(sep) ? resolved.slice(0, -1) : resolved;
 }
@@ -41,5 +41,5 @@ export function claudeProjectSlug(value: string): string {
 /** Returns true when target is root or a descendant, without prefix false positives. */
 export function isWithin(root: string, target: string): boolean {
   const rel = relative(resolve(root), resolve(target));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }

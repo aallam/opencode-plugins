@@ -1,4 +1,6 @@
 import type { SourceRef } from "../adapters/types";
+import { isIndexingPaused } from "../index/control";
+import { collectIndexSize, type IndexSize } from "../index/size";
 import { openSqliteReadOnly, type SqliteDb } from "../runtime/sqlite";
 
 /** Best-effort progress derived by comparing discovery with stored checkpoints. */
@@ -25,6 +27,8 @@ export interface CliStatus {
   storePath: string;
   schemaVersion: number;
   fts5: boolean;
+  paused: boolean;
+  size: IndexSize;
   lastScanAt?: number;
   skipped?: number;
   writerLease?: {
@@ -84,6 +88,8 @@ export async function collectStatus(
     const status: CliStatus = {
       storePath,
       schemaVersion: Number(version?.user_version ?? 0),
+      paused: isIndexingPaused(opened.db),
+      size: await collectIndexSize(opened.db, storePath),
       fts5:
         opened.db.get("SELECT 1 AS present FROM sqlite_master WHERE name = 'search_fts'") !==
         undefined,
@@ -175,8 +181,20 @@ export function formatStatus(status: CliStatus): string {
   const lines = [
     `Store: ${status.storePath}`,
     `Schema: ${status.schemaVersion} (FTS5: ${status.fts5 ? "yes" : "no"})`,
+    `Indexing: ${status.paused ? "paused" : "enabled"}`,
     `Last scan: ${status.lastScanAt ? new Date(status.lastScanAt).toISOString() : "never"}`,
   ];
+  if (status.size.disk) {
+    const { totalBytes, databaseBytes, walBytes, sharedMemoryBytes } = status.size.disk;
+    lines.push(
+      `On disk: ${formatBytes(totalBytes)} (${formatBytes(databaseBytes)} database, ` +
+        `${formatBytes(walBytes)} WAL, ${formatBytes(sharedMemoryBytes)} shared memory)`,
+    );
+  }
+  lines.push(
+    `SQLite allocation: ${formatBytes(status.size.allocatedBytes)} ` +
+      `(${formatBytes(status.size.freeBytes)} reusable)`,
+  );
   if (status.writerLease) {
     lines.push(
       `Writer lease: ${status.writerLease.active ? "active" : "inactive"} ` +
@@ -217,6 +235,12 @@ export function formatStatus(status: CliStatus): string {
     }
   }
   return lines.join("\n");
+}
+
+function formatBytes(bytes: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const unit = bytes === 0 ? 0 : Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), 4);
+  return `${(bytes / 1024 ** unit).toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
 function parseSkipped(value: string | undefined): number {

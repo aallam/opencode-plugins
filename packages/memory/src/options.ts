@@ -2,6 +2,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveCacheDir } from "./paths";
 
+/** Default maximum bytes stored for one turn text or document body. */
+export const DEFAULT_MAX_STORED_TEXT_BYTES = 256 * 1024;
+/** Default maximum total derived-index bytes including SQLite sidecars. */
+export const DEFAULT_MAX_INDEX_BYTES = 512 * 1024 * 1024;
+
 /** Validated plugin options with defaults applied. */
 export interface Options {
   storePath: string;
@@ -13,6 +18,8 @@ export interface Options {
   primary: boolean;
   global: boolean;
   maxSourceBytes: number;
+  maxStoredTextBytes: number;
+  maxIndexBytes: number;
   scanIntervalMs: number;
   fullScanIntervalMs: number;
   writerLeaseTtlMs: number;
@@ -29,6 +36,8 @@ const KNOWN_OPTIONS = new Set([
   "primary",
   "global",
   "maxSourceBytes",
+  "maxStoredTextBytes",
+  "maxIndexBytes",
   "scanIntervalMs",
   "fullScanIntervalMs",
   "writerLeaseTtlMs",
@@ -66,6 +75,8 @@ export function parseOptions(raw: unknown): { options: Options; warnings: string
     primary: true,
     global: true,
     maxSourceBytes: 32 * 1024 * 1024,
+    maxStoredTextBytes: DEFAULT_MAX_STORED_TEXT_BYTES,
+    maxIndexBytes: DEFAULT_MAX_INDEX_BYTES,
     scanIntervalMs: 30_000,
     fullScanIntervalMs: 300_000,
     writerLeaseTtlMs: 30_000,
@@ -106,6 +117,8 @@ export function parseOptions(raw: unknown): { options: Options; warnings: string
 
   for (const key of [
     "maxSourceBytes",
+    "maxStoredTextBytes",
+    "maxIndexBytes",
     "scanIntervalMs",
     "fullScanIntervalMs",
     "writerLeaseTtlMs",

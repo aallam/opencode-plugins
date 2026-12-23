@@ -1,4 +1,6 @@
 import { boundResult } from "../bounded";
+import { isIndexingPaused } from "../index/control";
+import { collectIndexSize } from "../index/size";
 import { sourcesInput } from "./schemas";
 import {
   fail,
@@ -11,7 +13,7 @@ import {
 } from "./shared";
 
 const DESCRIPTION =
-  "Report index metadata: store path, schema version, writer state, per-source checkpoints and counts. The default omits verbose checkpoints. Never returns source content.";
+  "Report index metadata: store path, schema version, size, writer state, per-source checkpoints and counts. The default omits verbose checkpoints. Never returns source content.";
 
 /** Creates the `memory_sources` tool. */
 export function memorySourcesTool(deps: ToolDeps): MemoryTool {
@@ -67,6 +69,7 @@ export function memorySourcesTool(deps: ToolDeps): MemoryTool {
         };
         const index = {
           ...indexStatus,
+          paused: writer?.paused ?? isIndexingPaused(store.db),
           ...((indexStatus.lastScanAt ?? lastScanAt)
             ? { lastScanAt: indexStatus.lastScanAt ?? lastScanAt }
             : {}),
@@ -79,6 +82,7 @@ export function memorySourcesTool(deps: ToolDeps): MemoryTool {
           storePath: store.path,
           schemaVersion: store.schemaVersion,
           fts5: store.fts5,
+          size: await collectIndexSize(store.db, store.path),
           index,
           skipped,
           lease: lease

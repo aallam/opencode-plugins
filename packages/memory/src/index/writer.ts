@@ -1,13 +1,17 @@
 import { watch, type FSWatcher } from "node:fs";
 import type { Adapter } from "../adapters/types";
 import type { Logger } from "../log";
+import { isIndexingPaused } from "./control";
 import { runScan, type ScanOptions } from "./scan";
 import type { Store } from "./store";
+
+const PAUSED_POLL_MS = 1_000;
 
 /** Observable state of the background writer. */
 export interface WriterStatus {
   ready: boolean;
   indexing: boolean;
+  paused: boolean;
   processed: number;
   total: number;
   lastScanAt?: number;
@@ -22,6 +26,7 @@ export interface WriterOptions extends ScanOptions {
   leaseTtlMs?: number;
   owner?: string;
   watchRoots?: string[];
+  maxIndexBytes?: number;
 }
 
 /** Background index writer shared by the plugin lifecycle. */
@@ -62,7 +67,11 @@ export function createWriter(
   let controller: AbortController | undefined;
   let running: Promise<void> | undefined;
   let stopped = false;
-  let status: WriterStatus = { ready: false, indexing: false, processed: 0, total: 0 };
+  let status: Omit<WriterStatus, "paused" | "ready" | "lastScanAt"> = {
+    indexing: false,
+    processed: 0,
+    total: 0,
+  };
   const watchers: FSWatcher[] = [];
 
   const schedule = (delayMs: number) => {
@@ -83,9 +92,14 @@ export function createWriter(
 
   const tick = async (): Promise<void> => {
     if (stopped) return;
+    if (isIndexingPaused(store.db)) {
+      status = { ...status, indexing: false };
+      schedule(PAUSED_POLL_MS);
+      return;
+    }
     if (!store.acquireWriterLease(owner, leaseTtlMs)) {
       status = { ...status, indexing: false };
-      schedule(scanIntervalMs);
+      schedule(isIndexingPaused(store.db) ? PAUSED_POLL_MS : scanIntervalMs);
       return;
     }
 
@@ -108,21 +122,25 @@ export function createWriter(
         { ...scanOptions, pruneMissing: fullScan },
         controller.signal,
       );
-      if (fullScan && result.errors === 0) lastFullScanAt = now;
+      const pruned = options.maxIndexBytes ? store.enforceIndexBudget(options.maxIndexBytes) : 0;
+      if (pruned > 0) logger.info(`pruned ${pruned} oldest turn(s) to stay within index size`);
+      const paused = isIndexingPaused(store.db);
+      if (fullScan && !paused && !controller.signal.aborted && result.errors === 0) {
+        lastFullScanAt = now;
+      }
       status = {
-        ready: true,
-        indexing: !result.done,
-        processed: result.processed,
-        total: result.total,
-        lastScanAt: Date.now(),
+        ...status,
+        indexing: !paused && !result.done,
+        ...(paused
+          ? { processed: status.processed, total: status.total }
+          : { processed: result.processed, total: result.total }),
       };
       logger.info(`scan processed ${result.processed}/${result.total} source(s)`);
-      schedule(result.done ? scanIntervalMs : idleDelayMs);
+      schedule(paused ? PAUSED_POLL_MS : result.done ? scanIntervalMs : idleDelayMs);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.error(`scan failed: ${message}`);
       status = {
-        ready: true,
         indexing: false,
         processed: status.processed,
         total: status.total,
@@ -174,7 +192,12 @@ export function createWriter(
 
     status() {
       const lastScanAt = Number(store.getMeta("last_scan_at") ?? 0) || undefined;
-      return { ...status, ...(lastScanAt ? { lastScanAt } : {}) };
+      return {
+        ...status,
+        paused: isIndexingPaused(store.db),
+        ready: lastScanAt !== undefined,
+        ...(lastScanAt ? { lastScanAt } : {}),
+      };
     },
   };
 }

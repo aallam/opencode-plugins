@@ -1,4 +1,5 @@
 import { boundResult, hashId, parseTimeBound } from "../bounded";
+import { parseJsonObject } from "../json";
 import { isWithin, normalizeProject } from "../paths";
 import { openSqliteReadOnly } from "../runtime/sqlite";
 import { sessionsInput, type SessionsInput } from "./schemas";
@@ -13,6 +14,7 @@ import {
   projectPredicate,
   rejectChildSession,
   requireStore,
+  requireToolProject,
   type MemoryTool,
   type ToolDeps,
   type ToolResult,
@@ -73,20 +75,22 @@ export function memorySessionsTool(deps: ToolDeps): MemoryTool {
         const store = requireStore(deps);
         if (context.signal.aborted) throw new Error("memory read aborted");
 
+        if (args.scope === "global" && deps.options.global === false) {
+          throw new Error("global scope is disabled by the plugin configuration");
+        }
         const parentID =
           args.parentID === "current"
             ? normalizeSessionId(context.sessionID)
             : args.parentID
               ? normalizeSessionId(args.parentID)
               : undefined;
-        const project = args.project
-          ? normalizeProject(args.project)
-          : args.scope === "project"
-            ? deps.project
-              ? normalizeProject(deps.project)
-              : undefined
-            : undefined;
-        if (args.scope === "project" && !project) {
+        const projectInput =
+          args.project ??
+          (args.scope === "project" || deps.options.global === false
+            ? (deps.project ?? deps.directory)
+            : undefined);
+        const project = projectInput ? requireToolProject(deps, projectInput) : undefined;
+        if ((args.scope === "project" || deps.options.global === false) && !project) {
           throw new Error("project scope requires a project or directory");
         }
         const live =
@@ -268,7 +272,7 @@ async function liveChildren(
 }
 
 function toSession(row: SessionDbRow): Record<string, unknown> {
-  const metadata = parseJson<Record<string, unknown>>(row.metadata, {});
+  const metadata = parseJsonObject(row.metadata);
   return {
     id: row.id,
     sourceID: row.source_id,

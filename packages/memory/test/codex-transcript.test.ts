@@ -1,13 +1,25 @@
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import {
   createCodexTranscriptAdapter,
   discoverCodexTranscripts,
   parseCodexTranscript,
 } from "../src/adapters/codex";
 import type { Adapter, ParseBatch, SourceRef } from "../src/adapters/types";
+import { runScan } from "../src/index/scan";
+import { openStore } from "../src/index/store";
 
 const fixtureRoot = fileURLToPath(new URL("./fixtures/codex-transcript/", import.meta.url));
+const dirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 async function collect(adapter: Adapter): Promise<{
   sources: SourceRef[];
@@ -146,6 +158,71 @@ describe("Codex transcript adapter", () => {
         approvalPolicy: "on-request",
       },
     });
+  });
+
+  test("preserves session title and creation time when appending a reply", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-memory-codex-"));
+    dirs.push(dir);
+    const sessionDir = join(dir, "sessions", "2026", "01", "01");
+    await mkdir(sessionDir, { recursive: true });
+    const path = join(sessionDir, "rollout-session.jsonl");
+    const lines = [
+      JSON.stringify({
+        timestamp: "2026-01-02T03:00:00.000Z",
+        type: "session_meta",
+        payload: {
+          id: "thread-meta",
+          timestamp: "2026-01-02T03:00:00.000Z",
+          cwd: "/Users/fixture",
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-01-02T03:00:02.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "first codex message" }],
+        },
+      }),
+    ];
+    await writeFile(path, `${lines.join("\n")}\n`, "utf8");
+    const opened = await openStore(join(dir, "index.db"));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const store = opened.store;
+    try {
+      const adapter = createCodexTranscriptAdapter({ root: dir });
+      await runScan(store, [adapter], { scanBudgetMs: 60_000, concurrency: 1 });
+      const before = store.db.get<{
+        title: string;
+        created_ms: number;
+        updated_ms: number;
+      }>("SELECT title, created_ms, updated_ms FROM sessions WHERE id = ?", ["codex:thread-meta"]);
+      expect(before).toBeDefined();
+
+      const reply = JSON.stringify({
+        timestamp: "2026-01-02T03:00:05.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "reply" }],
+        },
+      });
+      await appendFile(path, `${reply}\n`, "utf8");
+      await runScan(store, [adapter], { scanBudgetMs: 60_000, concurrency: 1 });
+      const after = store.db.get<{
+        title: string;
+        created_ms: number;
+        updated_ms: number;
+      }>("SELECT title, created_ms, updated_ms FROM sessions WHERE id = ?", ["codex:thread-meta"]);
+      expect(after?.title).toBe(before?.title);
+      expect(after?.created_ms).toBe(before?.created_ms);
+      expect(after?.updated_ms).toBe(Date.parse("2026-01-02T03:00:05.000Z"));
+    } finally {
+      store.close();
+    }
   });
 
   test("parses an archived rollout", async () => {

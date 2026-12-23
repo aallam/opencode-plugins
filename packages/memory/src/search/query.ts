@@ -1,9 +1,10 @@
 import { hashId, parseTimeBound } from "../bounded";
-import { normalizeProject } from "../paths";
+import { isWithin, normalizeProject } from "../paths";
 import { normalizeSessionId } from "../session-id";
 import { escapeLike } from "../sql";
 import type { SqlValue } from "../runtime/sqlite";
 import type { Store } from "../index/store";
+import { RE2 } from "re2-wasm";
 import { groupHits, rankRows, type RankRow } from "./rank";
 import {
   makeCoverage,
@@ -20,7 +21,6 @@ const MAX_REGEX_LENGTH = 200;
 const MAX_REGEX_CANDIDATES = 5_000;
 const MAX_REGEX_MS = 250;
 const MAX_REGEX_TEXT = 20_000;
-const MAX_FETCH = 500;
 const MAX_FETCH_HARD = 5_000;
 const MAX_GROUP_FETCH = 10_000;
 
@@ -126,8 +126,9 @@ export function resolveSearchIdentity(
   const scope = input.scope ?? (context.global === false ? "project" : "global");
   const match = input.match ?? "smart";
   const group = input.group ?? "record";
+  const base = context.directory ?? context.project;
   const projectInput = input.project ?? context.project ?? context.directory;
-  const project = projectInput ? normalizeProject(projectInput) : undefined;
+  const project = projectInput ? normalizeProject(projectInput, base) : undefined;
   const currentSessionID = context.sessionID ? normalizeSessionId(context.sessionID) : undefined;
   const sessionIDInput = input.sessionID ?? context.sessionID;
   const sessionID = sessionIDInput ? normalizeSessionId(sessionIDInput) : undefined;
@@ -143,14 +144,20 @@ export function resolveSearchIdentity(
 
 /** Stable identity for one search, excluding the cursor that pages it. */
 export function computeSearchQueryHash(input: SearchInput, identity: SearchIdentity): string {
+  const scope = identity.scope;
   return hashId([
     JSON.stringify({
       ...input,
       cursor: undefined,
       project: identity.project,
-      scope: identity.scope,
+      scope,
       match: identity.match,
       group: identity.group,
+      sessionID: identity.sessionID,
+      currentSessionID: identity.currentSessionID,
+      excludeCurrentSession:
+        input.excludeCurrentSession ?? (scope === "project" || scope === "global"),
+      excludeFamily: input.excludeFamily === true,
     }),
   ]);
 }
@@ -201,6 +208,38 @@ export async function search(
   if (scope === "global" && context.global === false) {
     throw new Error("global scope is disabled by the plugin configuration");
   }
+  if (context.global === false) {
+    const allowed = context.project ?? context.directory;
+    if (allowed) {
+      const root = normalizeProject(allowed, context.directory);
+      if (project && !isWithin(root, project)) {
+        throw new Error("project is outside the current project");
+      }
+      if (input.directory) {
+        const directory = normalizeProject(input.directory, context.directory ?? context.project);
+        if (!isWithin(root, directory)) throw new Error("directory is outside the current project");
+      }
+      if (scope === "session" && sessionID) {
+        const row = store.db.get<{ project: string | null }>(
+          "SELECT project FROM sessions WHERE id = ?",
+          [sessionID],
+        );
+        if (row?.project && !isWithin(root, normalizeProject(row.project, context.directory))) {
+          throw new Error("session is outside the current project");
+        }
+      }
+      for (const id of input.sessions ?? []) {
+        const normalized = normalizeSessionId(id);
+        const row = store.db.get<{ project: string | null }>(
+          "SELECT project FROM sessions WHERE id = ?",
+          [normalized],
+        );
+        if (row?.project && !isWithin(root, normalizeProject(row.project, context.directory))) {
+          throw new Error("session is outside the current project");
+        }
+      }
+    }
+  }
   if (scope === "project" && !project) {
     throw new Error("project scope requires a project or directory");
   }
@@ -226,11 +265,9 @@ export async function search(
     currentSessionID,
     family,
     excludeCurrent: input.excludeCurrentSession ?? (scope === "project" || scope === "global"),
+    baseDirectory: context.directory ?? context.project,
   });
-  const fetchLimit =
-    group === "record"
-      ? Math.min(MAX_FETCH_HARD, Math.max(MAX_FETCH, offset + limit + 1))
-      : MAX_GROUP_FETCH;
+  const fetchLimit = group === "record" ? MAX_FETCH_HARD : MAX_GROUP_FETCH;
   const queried = queryRows(store, input, filters, fetchLimit, match, context.signal);
   const ranked = rankRows(queried.rows, input);
   const grouped = groupHits(ranked, group);
@@ -268,6 +305,7 @@ interface FilterOptions {
   currentSessionID?: string;
   family?: Set<string>;
   excludeCurrent: boolean;
+  baseDirectory?: string;
 }
 
 function buildFilters(input: SearchInput, options: FilterOptions): Filters {
@@ -289,12 +327,15 @@ function buildFilters(input: SearchInput, options: FilterOptions): Filters {
     params.push(options.sessionID);
   }
   if (input.directory) {
-    const directory = normalizeProject(input.directory);
+    const directory = normalizeProject(input.directory, options.baseDirectory);
     where.push("(r.directory = ? OR r.project = ? OR r.project LIKE ? ESCAPE '\\')");
     params.push(directory, directory, `${escapeLike(directory)}/%`);
   }
   if (input.sessions && input.sessions.length > 0) {
-    const sessions = input.sessions.map((id) => normalizeSessionId(id)).filter(isString);
+    const sessions = input.sessions
+      .slice(0, 500)
+      .map((id) => normalizeSessionId(id))
+      .filter(isString);
     if (sessions.length > 0) {
       where.push(`r.session_id IN (${sessions.map(() => "?").join(", ")})`);
       params.push(...sessions);
@@ -355,10 +396,23 @@ function queryRows(
   const where = filters.where.length > 0 ? ` AND ${filters.where.join(" AND ")}` : "";
   const query = input.query.trim();
 
+  const recordColumns = `
+    r.id, r.layer, r.harness, r.kind, r.role, r.tool_name, r.session_id,
+    r.project, r.directory, r.updated_ms,
+    substr(r.body_text, 1, ${MAX_REGEX_TEXT}) AS body_text,
+    substr(r.doc_title, 1, ${MAX_REGEX_TEXT}) AS doc_title,
+    substr(r.doc_description, 1, ${MAX_REGEX_TEXT}) AS doc_description,
+    r.source_path, r.source_line, r.source_id, r.citation, r.session_title, r.parent_id`;
+
   if (match === "regex") {
-    const regex = new RegExp(query, "i");
+    let regex: RE2;
+    try {
+      regex = new RE2(query, "iu");
+    } catch (error) {
+      throw new Error(`invalid regex: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const sql = `WITH records AS (${RECORDS_CTE})
-      SELECT r.* FROM records r WHERE 1 = 1${where}
+      SELECT ${recordColumns} FROM records r WHERE 1 = 1${where}
       ORDER BY r.updated_ms DESC, r.id ASC LIMIT ?`;
     const candidateLimit = Math.max(MAX_REGEX_CANDIDATES, fetchLimit);
     const rows = store.db
@@ -385,7 +439,7 @@ function queryRows(
         : ` AND ((r.layer = 'turn' AND instr(lower(r.body_text), lower(?)) > 0)
             OR (r.layer = 'doc' AND instr(lower(coalesce(r.doc_title, '') || ' ' || coalesce(r.doc_description, '') || ' ' || r.body_text), lower(?)) > 0))`;
     const sql = `WITH records AS (${RECORDS_CTE})
-      SELECT r.* FROM records r WHERE 1 = 1${where}${textFilter}
+      SELECT ${recordColumns} FROM records r WHERE 1 = 1${where}${textFilter}
       ORDER BY r.updated_ms DESC, r.id ASC LIMIT ?`;
     const params: SqlValue[] = [...filters.params];
     if (query !== "") params.push(query, query);
@@ -396,10 +450,10 @@ function queryRows(
 
   const ftsQuery = buildFtsQuery(query, "smart");
   const sql = `WITH records AS (${RECORDS_CTE})
-    SELECT r.*, bm25(search_fts, 0, 0, 0, 0, 5.0, 1.0, 2.0) AS score,
-      snippet(search_fts, -1, '[', ']', '...', 32) AS snippet
+    SELECT ${recordColumns}, bm25(search_fts, 0, 0, 0, 0, 5.0, 1.0, 2.0) AS score
     FROM search_fts
-    JOIN records r ON r.id = search_fts.record_id
+    JOIN search_fts_rows f ON f.rowid = search_fts.rowid
+    JOIN records r ON r.id = f.record_id
     WHERE search_fts MATCH ?${where}
     ORDER BY score ASC, r.updated_ms DESC, r.id ASC
     LIMIT ?`;

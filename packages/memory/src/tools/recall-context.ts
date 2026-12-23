@@ -1,6 +1,7 @@
 import { boundResult } from "../bounded";
 import { contextInput } from "./schemas";
 import {
+  assertSessionAllowed,
   boundCitation,
   fail,
   normalizeSessionId,
@@ -56,6 +57,7 @@ export function memoryContextTool(deps: ToolDeps): MemoryTool {
           centerSeq = center.seq;
         }
         if (!sessionID) throw new Error("sessionID or id is required");
+        assertSessionAllowed(store, deps, sessionID);
 
         if (centerSeq === undefined && args.messageID) {
           const rows = store.db.all<{ id: string; seq: number; citation: string }>(
@@ -93,16 +95,19 @@ export function memoryContextTool(deps: ToolDeps): MemoryTool {
           );
         }
 
-        const firstSeq = windowRows[0]?.seq;
-        const lastSeq = windowRows[windowRows.length - 1]?.seq;
-        const hasMoreBefore =
-          firstSeq !== undefined &&
-          store.db.get("SELECT 1 AS present FROM turns WHERE session_id = ? AND seq < ? LIMIT 1", [
-            sessionID,
-            firstSeq,
-          ]) !== undefined;
-        const hasMoreAfter =
-          lastSeq !== undefined
+        const hasMoreBefore = (rows: ContextTurnRow[]): boolean => {
+          const firstSeq = rows[0]?.seq;
+          return (
+            firstSeq !== undefined &&
+            store.db.get(
+              "SELECT 1 AS present FROM turns WHERE session_id = ? AND seq < ? LIMIT 1",
+              [sessionID, firstSeq],
+            ) !== undefined
+          );
+        };
+        const hasMoreAfter = (rows: ContextTurnRow[]): boolean => {
+          const lastSeq = rows[rows.length - 1]?.seq;
+          return lastSeq !== undefined
             ? store.db.get(
                 "SELECT 1 AS present FROM turns WHERE session_id = ? AND seq > ? LIMIT 1",
                 [sessionID, lastSeq],
@@ -110,17 +115,49 @@ export function memoryContextTool(deps: ToolDeps): MemoryTool {
             : store.db.get("SELECT 1 AS present FROM turns WHERE session_id = ? LIMIT 1", [
                 sessionID,
               ]) !== undefined;
-        const payload: Record<string, unknown> = {
-          sessionID,
-          center: centerID ?? null,
-          turns: windowRows.map(toTurn),
-          hasMoreBefore,
-          hasMoreAfter,
         };
-        const bound = boundResult(payload);
-        if (!bound.trimmed) return ok(payload);
-        const parsed = parseJsonObject(bound.content);
-        return ok(parsed ? { ...parsed, trimmed: true } : { ...payload, turns: [], trimmed: true });
+        const centerIndex =
+          centerSeq !== undefined ? windowRows.findIndex((row) => row.seq === centerSeq) : -1;
+        const buildPayload = (start: number, end: number, trimmed = false) => {
+          const selected = windowRows.slice(start, end);
+          return {
+            sessionID,
+            center: centerID ?? null,
+            turns: selected.map(toTurn),
+            hasMoreBefore: hasMoreBefore(selected),
+            hasMoreAfter: hasMoreAfter(selected),
+            ...(trimmed || start > 0 || end < windowRows.length
+              ? {
+                  trimmed: true,
+                  ...(start > 0 ? { omittedBefore: start } : {}),
+                  ...(end < windowRows.length ? { omittedAfter: windowRows.length - end } : {}),
+                }
+              : {}),
+          };
+        };
+        let start = 0;
+        let end = windowRows.length;
+        const budget = 40 * 1024 - 64;
+        while (true) {
+          const payload = buildPayload(start, end);
+          const bound = boundResult(payload, { maxBytes: budget });
+          if (!bound.trimmed) return ok(payload);
+          if (end - start <= 1) {
+            const row = windowRows[start];
+            if (!row) return ok(payload);
+            return ok(truncateContextTurn(payload, row));
+          }
+          if (centerIndex >= start && centerIndex < end) {
+            const left = centerIndex - start;
+            const right = end - 1 - centerIndex;
+            if (left >= right && left > 0) start += 1;
+            else if (right > 0) end -= 1;
+            else break;
+          } else {
+            end -= 1;
+          }
+        }
+        return ok(buildPayload(0, 0, true));
       } catch (error) {
         return fail(error);
       }
@@ -147,13 +184,27 @@ function messageIdOf(citation: string): string | undefined {
   return typeof parsed?.messageID === "string" ? parsed.messageID : undefined;
 }
 
-function parseJsonObject(value: string): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
+function truncateContextTurn(
+  payload: Record<string, unknown>,
+  row: ContextTurnRow,
+): Record<string, unknown> {
+  const turn = toTurn(row);
+  const fullText = String(turn.text ?? "");
+  let low = 0;
+  let high = fullText.length;
+  let best = 0;
+  const candidate = (length: number) => ({
+    ...payload,
+    turns: [{ ...turn, text: fullText.slice(0, length) }],
+    trimmed: true,
+  });
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (boundResult(candidate(middle), { maxBytes: 40 * 1024 - 64 }).trimmed) high = middle - 1;
+    else {
+      best = middle;
+      low = middle + 1;
+    }
   }
+  return candidate(best);
 }

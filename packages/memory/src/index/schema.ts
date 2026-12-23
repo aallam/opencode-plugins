@@ -1,7 +1,7 @@
 import type { SqliteDb } from "../runtime/sqlite";
 
 /** Current derived-store schema version. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** Name of the optional FTS5 table. */
 export const FTS_TABLE = "search_fts";
@@ -137,6 +137,8 @@ export const FTS_DDL: readonly string[] = [
     title,
     body,
     tool_name,
+    content='',
+    contentless_delete=1,
     tokenize = 'unicode61 remove_diacritics 2'
   )`,
   `CREATE TABLE IF NOT EXISTS search_fts_rows (
@@ -153,43 +155,42 @@ export interface MigrateOptions {
   fts5?: boolean;
 }
 
-/** Migrates the derived store, preserving the existing version 2 index. */
-export function migrate(db: SqliteDb, options: MigrateOptions = {}): void {
+/** Migrates the derived store. Older schemas are rebuilt because the index is disposable. */
+export function migrate(db: SqliteDb, options: MigrateOptions = {}): boolean {
   const fts5 = options.fts5 ?? true;
-  if (
-    schemaVersion(db) === SCHEMA_VERSION &&
-    (!fts5 || (tableExists(db, FTS_TABLE) && tableExists(db, FTS_ROW_MAP)))
-  ) {
+  const version = schemaVersion(db);
+  if (version === SCHEMA_VERSION) {
+    if (fts5 && (!tableExists(db, FTS_TABLE) || !tableExists(db, FTS_ROW_MAP))) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const hadFts = tableExists(db, FTS_TABLE);
+        for (const statement of FTS_DDL) db.exec(statement);
+        if (!hadFts) backfillFts(db);
+        assertTables(db, { fts5 });
+        db.exec("COMMIT");
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // The original failure is the one worth reporting.
+        }
+        throw error;
+      }
+      return false;
+    }
     assertTables(db, { fts5 });
-    return;
+    return false;
   }
 
   db.exec("BEGIN IMMEDIATE");
   try {
-    // Another connection may have completed the migration while we waited for the lock.
-    const version = schemaVersion(db);
-    if (version < 2) {
-      for (const statement of DROP_DDL) db.exec(statement);
-      for (const statement of CORE_DDL) db.exec(statement);
-    }
-
-    if (fts5) {
-      const hadFts = tableExists(db, FTS_TABLE);
-      const hadRowMap = tableExists(db, FTS_ROW_MAP);
-      if (version < SCHEMA_VERSION || !hadFts || !hadRowMap) {
-        for (const statement of FTS_DDL) db.exec(statement);
-        if (!hadFts) backfillFts(db);
-        if (hadRowMap) db.exec("DELETE FROM search_fts_rows");
-        // Keep the existing FTS rowids and postings. Only the lookup table needs a backfill.
-        db.exec(
-          "INSERT INTO search_fts_rows (rowid, record_id) SELECT rowid, record_id FROM search_fts",
-        );
-      }
-    }
-
+    for (const statement of DROP_DDL) db.exec(statement);
+    for (const statement of CORE_DDL) db.exec(statement);
+    if (fts5) for (const statement of FTS_DDL) db.exec(statement);
     assertTables(db, { fts5 });
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec("COMMIT");
+    return true;
   } catch (error) {
     try {
       db.exec("ROLLBACK");
@@ -222,17 +223,45 @@ function tableExists(db: SqliteDb, name: string): boolean {
 }
 
 function backfillFts(db: SqliteDb): void {
-  db.exec(
-    `INSERT INTO search_fts (record_id, layer, harness, project, title, body, tool_name)
-     SELECT id, 'turn', harness, project, '', text, tool_name FROM turns`,
-  );
-  db.exec(
-    `INSERT INTO search_fts (record_id, layer, harness, project, title, body, tool_name)
-     SELECT id, 'doc', harness, project, title,
-       CASE WHEN description IS NULL OR description = '' THEN body ELSE description || char(10) || body END,
-       NULL
-     FROM docs`,
-  );
+  db.exec("DELETE FROM search_fts_rows");
+  const insert = (
+    recordId: string,
+    layer: "turn" | "doc",
+    harness: string,
+    project: string | null,
+    title: string,
+    body: string,
+    toolName: string | null,
+  ) => {
+    const rowid = db.run("INSERT INTO search_fts_rows (record_id) VALUES (?)", [
+      recordId,
+    ]).lastInsertRowid;
+    db.run(
+      `INSERT INTO search_fts (rowid, record_id, layer, harness, project, title, body, tool_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [rowid, recordId, layer, harness, project, title, body, toolName],
+    );
+  };
+  for (const turn of db.all<{
+    id: string;
+    harness: string;
+    project: string | null;
+    text: string;
+    tool_name: string | null;
+  }>("SELECT id, harness, project, text, tool_name FROM turns")) {
+    insert(turn.id, "turn", turn.harness, turn.project, "", turn.text, turn.tool_name);
+  }
+  for (const doc of db.all<{
+    id: string;
+    harness: string;
+    project: string | null;
+    title: string;
+    description: string | null;
+    body: string;
+  }>("SELECT id, harness, project, title, description, body FROM docs")) {
+    const body = doc.description ? `${doc.description}\n${doc.body}` : doc.body;
+    insert(doc.id, "doc", doc.harness, doc.project, doc.title, body, null);
+  }
 }
 
 /** Throws when the required tables are missing. */

@@ -8,6 +8,17 @@ export function parseJson<T>(value: string | null | undefined, fallback: T): T {
   }
 }
 
+/** Parses a JSON object, returning the fallback for non-objects or malformed values. */
+export function parseJsonObject(
+  value: string | null | undefined,
+  fallback: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const parsed = parseJson<unknown>(value, undefined);
+  return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : fallback;
+}
+
 /** Parses a JSON-encoded citation object. */
 export function parseCitation(
   value: string | null | undefined,

@@ -24,7 +24,7 @@ export const recallInput = z.object({
   excludeCurrentSession: z.boolean().optional(),
   excludeFamily: z.boolean().optional(),
   deep: z.boolean().optional(),
-  sessions: z.array(z.string()).optional(),
+  sessions: z.array(z.string()).max(500).optional(),
   width: z.number().int().min(50).max(1000).optional(),
 });
 

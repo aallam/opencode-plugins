@@ -2,6 +2,7 @@ import type { Info, ToolContext } from "@opencode/plugin/promise/tool";
 import type { Writer } from "../index/writer";
 import type { Store } from "../index/store";
 import type { Options } from "../options";
+import { isWithin, normalizeProject } from "../paths";
 import { escapeLike } from "../sql";
 
 /** Runtime services shared by the memory tools. */
@@ -38,6 +39,45 @@ export function ok(payload: Record<string, unknown>): ToolResult {
 /** Serializes a structured tool error without throwing into OpenCode. */
 export function fail(error: unknown): ToolResult {
   return { content: JSON.stringify({ ok: false, error: describeError(error) }) };
+}
+
+/** Resolves a requested project or directory against the session directory. */
+export function resolveToolProject(deps: ToolDeps, value?: string): string | undefined {
+  const base = deps.directory ?? deps.project;
+  const input = value ?? deps.project ?? deps.directory;
+  return input ? normalizeProject(input, base) : undefined;
+}
+
+/** Rejects cross-project targets when global search is disabled. */
+export function assertProjectAllowed(
+  deps: ToolDeps,
+  project: string | undefined,
+): string | undefined {
+  if (deps.options.global !== false) return project;
+  const allowed = deps.project ?? deps.directory;
+  if (!allowed) throw new Error("project scope is unavailable");
+  const root = normalizeProject(allowed, deps.directory);
+  if (!project || !isWithin(root, normalizeProject(project, deps.directory))) {
+    throw new Error("project is outside the current project");
+  }
+  return project;
+}
+
+/** Resolves and validates a project input for a tool call. */
+export function requireToolProject(deps: ToolDeps, value?: string): string | undefined {
+  return assertProjectAllowed(deps, resolveToolProject(deps, value));
+}
+
+/** Rejects a stored session that belongs to another project when global is disabled. */
+export function assertSessionAllowed(store: Store, deps: ToolDeps, sessionID: string): void {
+  if (deps.options.global !== false) return;
+  const row = store.db.get<{ project: string | null }>(
+    "SELECT project FROM sessions WHERE id = ?",
+    [sessionID],
+  );
+  if (row?.project) {
+    assertProjectAllowed(deps, normalizeProject(row.project, deps.directory));
+  }
 }
 
 /** Returns the store or throws the recorded open failure. */

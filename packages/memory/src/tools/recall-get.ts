@@ -2,6 +2,7 @@ import { boundCitation } from "../json";
 import { resolveEvidence } from "../search/evidence";
 import { getInput } from "./schemas";
 import {
+  assertProjectAllowed,
   fail,
   ok,
   parseCitation,
@@ -73,6 +74,7 @@ export function memoryGetTool(deps: ToolDeps): MemoryTool {
           [args.id],
         );
         if (doc) {
+          assertProjectAllowed(deps, doc.project ?? undefined);
           const sliced = sliceText(doc.body, args.offset, args.maxChars);
           const resolved = resolveEvidence(store, doc.id);
           const evidence = resolved.evidence.slice(0, MAX_EVIDENCE);
@@ -119,6 +121,7 @@ export function memoryGetTool(deps: ToolDeps): MemoryTool {
           [args.id],
         );
         if (!turn) throw new Error(`record not found: ${args.id}`);
+        assertProjectAllowed(deps, turn.project ?? undefined);
 
         const sliced = sliceText(turn.text, args.offset, args.maxChars);
         const citation = parseCitation(turn.citation) ?? {};
@@ -171,16 +174,46 @@ function fitText(
   offset: number,
   maxChars: number,
 ): void {
+  const size = () => Buffer.byteLength(JSON.stringify(payload), "utf8");
   let limit = maxChars;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const size = Buffer.byteLength(JSON.stringify(payload), "utf8");
-    if (size <= MAX_RESULT_BYTES) return;
-    const next = Math.max(1000, limit - (size - MAX_RESULT_BYTES) - 256);
-    if (next >= limit) return;
+  for (let attempt = 0; attempt < 3 && size() > MAX_RESULT_BYTES; attempt += 1) {
+    const next = Math.max(1000, limit - (size() - MAX_RESULT_BYTES) - 256);
+    if (next >= limit) break;
     limit = next;
     const sliced = sliceText(text, offset, limit);
     (payload.record as Record<string, unknown>).text = sliced.text;
     if (sliced.continuation !== undefined) payload.continuation = sliced.continuation;
+    else delete payload.continuation;
+  }
+  const trimList = (key: "evidence" | "related", omittedKey: string) => {
+    const list = payload[key];
+    if (!Array.isArray(list)) return;
+    while (list.length > 0 && size() > MAX_RESULT_BYTES) {
+      list.pop();
+      payload[omittedKey] = ((payload[omittedKey] as number | undefined) ?? 0) + 1;
+    }
+    if (list.length === 0) delete payload[key];
+  };
+  trimList("evidence", "evidenceOmitted");
+  trimList("related", "relatedOmitted");
+  if (size() > MAX_RESULT_BYTES) delete (payload.record as Record<string, unknown>).citation;
+  if (size() > MAX_RESULT_BYTES) {
+    const record = payload.record as Record<string, unknown>;
+    let low = 0;
+    let high = typeof record.text === "string" ? record.text.length : 0;
+    let best = "";
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2);
+      const candidate = text.slice(offset, offset + middle);
+      record.text = candidate;
+      if (size() > MAX_RESULT_BYTES) high = middle - 1;
+      else {
+        best = candidate;
+        low = middle + 1;
+      }
+    }
+    record.text = best;
+    if (offset + best.length < text.length) payload.continuation = offset + best.length;
     else delete payload.continuation;
   }
 }

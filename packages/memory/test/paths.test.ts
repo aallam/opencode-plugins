@@ -39,5 +39,6 @@ describe("project paths", () => {
     expect(isWithin("/Users/a", "/Users/a/b")).toBe(true);
     expect(isWithin("/Users/a", "/Users/ab")).toBe(false);
     expect(isWithin("/Users/a", "/Users/b")).toBe(false);
+    expect(isWithin("/Users/a", "/Users/a/..cache")).toBe(true);
   });
 });

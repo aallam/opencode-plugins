@@ -16,6 +16,10 @@ export async function discoverInstructions(
   home = homedir(),
 ): Promise<Discovery> {
   const candidates = new Map<string, "global" | "project">();
+  const seen = new Set<string>();
+  const sources: SourceRef[] = [];
+  const skipped: SkippedSource[] = [];
+  const state = { degraded: false };
 
   const add = (path: string, scope: "global" | "project") => {
     if (!candidates.has(path)) candidates.set(path, scope);
@@ -26,7 +30,13 @@ export async function discoverInstructions(
   add(join(home, ".codex", "AGENTS.md"), "global");
 
   const rulesDir = join(home, ".claude", "rules");
-  const rules = await readdir(rulesDir, { withFileTypes: true }).catch(() => []);
+  const rules = await readdir(rulesDir, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      state.degraded = true;
+      skipped.push({ path: rulesDir, reason: "unreadable" });
+    }
+    return [];
+  });
   for (const rule of rules) {
     if (rule.isFile() && !rule.isSymbolicLink() && rule.name.endsWith(".md")) {
       add(join(rulesDir, rule.name), "global");
@@ -44,9 +54,6 @@ export async function discoverInstructions(
     }
   }
 
-  const seen = new Set<string>();
-  const sources: SourceRef[] = [];
-  const skipped: SkippedSource[] = [];
   for (const [candidate, scope] of [...candidates.entries()].sort(([left], [right]) =>
     left.localeCompare(right),
   )) {
@@ -80,7 +87,7 @@ export async function discoverInstructions(
     });
   }
 
-  return { sources, skipped };
+  return { sources, skipped, ...(state.degraded ? { degraded: true } : {}) };
 }
 
 /** Parses one instruction file into a shared instruction document. */

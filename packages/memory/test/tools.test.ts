@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { setIndexingPaused } from "../src/index/control";
 import type { Store } from "../src/index/store";
 import { parseOptions } from "../src/options";
 import { claudeProjectSlug } from "../src/paths";
@@ -404,15 +405,147 @@ describe("memory tools", () => {
     expect(JSON.stringify(body)).not.toContain("secret body");
   });
 
+  test("global false rejects cross-project tool targets", async () => {
+    const { store } = await fixture();
+    seedSession(store, { id: "opencode:other", project: "/Users/other" });
+    seedTurn(store, {
+      sessionId: "opencode:other",
+      project: "/Users/other",
+      text: "other project turn",
+    });
+    const otherDoc = seedDoc(store, {
+      title: "Other doc",
+      body: "other body",
+      project: "/Users/other",
+    });
+    const local = deps(store, { options: { ...options, global: false } });
+
+    const sessions = await run(memorySessionsTool(local), {});
+    expect(sessions.ok).toBe(true);
+    expect((sessions.sessions as { id: string }[]).some((row) => row.id === "opencode:other")).toBe(
+      false,
+    );
+
+    const project = await run(memoryProjectTool(local), { project: "/Users/other" });
+    expect(project).toMatchObject({ ok: false, error: "project is outside the current project" });
+
+    const got = await run(memoryGetTool(local), { id: otherDoc });
+    expect(got).toMatchObject({ ok: false, error: "project is outside the current project" });
+
+    const context = await run(memoryContextTool(local), { sessionID: "other" });
+    expect(context).toMatchObject({
+      ok: false,
+      error: "project is outside the current project",
+    });
+
+    const messages = await run(memoryMessagesTool(local), { sessionID: "other" });
+    expect(messages).toMatchObject({
+      ok: false,
+      error: "project is outside the current project",
+    });
+  });
+
+  test("memory_context preserves the center turn when trimming", async () => {
+    const { store } = await fixture();
+    seedSession(store, { id: "opencode:huge-context" });
+    seedTurn(store, {
+      id: "opencode:huge-context:m1",
+      sessionId: "opencode:huge-context",
+      text: "before",
+      seq: 1,
+    });
+    const center = seedTurn(store, {
+      id: "opencode:huge-context:m2",
+      sessionId: "opencode:huge-context",
+      text: "x".repeat(80_000),
+      seq: 2,
+      citation: { messageID: "m2" },
+    });
+    seedTurn(store, {
+      id: "opencode:huge-context:m3",
+      sessionId: "opencode:huge-context",
+      text: "after",
+      seq: 3,
+    });
+
+    const body = await run(memoryContextTool(deps(store)), {
+      sessionID: "huge-context",
+      messageID: "m2",
+      window: 1,
+    });
+
+    expect(body.ok).toBe(true);
+    expect(body.center).toBe(center);
+    expect((body.turns as { id: string }[]).some((turn) => turn.id === center)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(body), "utf8")).toBeLessThanOrEqual(40 * 1024);
+  });
+
+  test("memory_messages keeps a bounded turn when a single message is oversized", async () => {
+    const { store } = await fixture();
+    seedSession(store, { id: "opencode:huge-message" });
+    seedTurn(store, {
+      id: "opencode:huge-message:m1",
+      sessionId: "opencode:huge-message",
+      text: "x".repeat(80_000),
+      seq: 1,
+    });
+
+    const body = await run(memoryMessagesTool(deps(store)), {
+      sessionID: "huge-message",
+      limit: 10,
+    });
+
+    expect(body.ok).toBe(true);
+    expect(body.returned).toBe(1);
+    expect((body.turns as { text: string }[])[0]?.text.length).toBeLessThan(80_000);
+    expect(Buffer.byteLength(JSON.stringify(body), "utf8")).toBeLessThanOrEqual(40 * 1024);
+  });
+
+  test("tools tolerate non-object stored session metadata", async () => {
+    const { store } = await fixture();
+    seedSession(store, { id: "opencode:meta" });
+    store.db.run("UPDATE sessions SET metadata = ? WHERE id = ?", ["null", "opencode:meta"]);
+
+    const sessions = await run(memorySessionsTool(deps(store)), {});
+    expect(sessions.ok).toBe(true);
+  });
+
+  test("memory_get bounds a large evidence payload", async () => {
+    const { store } = await fixture();
+    const docId = seedDoc(store, {
+      title: "Evidence heavy",
+      body: "body",
+    });
+    for (let index = 0; index < 150; index += 1) {
+      seedEvidence(store, {
+        docId,
+        harness: "claude",
+        sessionId: `claude:session-${index}`,
+        sourcePath: `/very/long/source/path/${"segment/".repeat(40)}${index}.md`,
+        label: "origin session",
+      });
+    }
+
+    const body = await run(memoryGetTool(deps(store)), { id: docId });
+    expect(body.ok).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(body), "utf8")).toBeLessThanOrEqual(40 * 1024);
+  });
+
   test("memory_sources reports metadata and counts", async () => {
     const { store } = await fixture();
     seedSource(store, { id: "source:1", path: "/fixture/source.md" });
     seedDoc(store, { sourceId: "source:1", title: "Doc", body: "secret body" });
+    setIndexingPaused(store.db, true);
 
     const body = await run(memorySourcesTool(deps(store)), {});
     const sources = body.sources as { id: string; docs: number; path: string }[];
 
     expect(body.storePath).toBe(store.path);
+    expect(body.index).toMatchObject({ paused: true });
+    expect(body.size).toMatchObject({
+      allocatedBytes: expect.any(Number),
+      disk: { totalBytes: expect.any(Number) },
+    });
     expect(sources[0]).toMatchObject({ id: "source:1", docs: 1, path: "/fixture/source.md" });
     expect(JSON.stringify(body)).not.toContain("secret body");
   });
