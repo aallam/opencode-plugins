@@ -37,12 +37,12 @@ flowchart TD
   class Model external
 ```
 
-**Permission flow in OpenCode v2.5.1.** Blue marks OpenCode, green marks the plugin, and yellow
+**Permission flow in OpenCode v2.** Blue marks OpenCode, green marks the plugin, and yellow
 marks the configured reviewer. Only requests in the plugin's review scope cross the API boundary.
 
 - **Before review.** OpenCode evaluates agent and session rules, managed policy, and any
   applicable saved approvals. A configured or managed deny stops the action before the
-  permission hook. The plugin skips requests OpenCode already allows. [OpenCode permission evaluation](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/permission.ts#L225-L255)
+  permission hook. The plugin skips requests OpenCode already allows. [OpenCode permission evaluation](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/permission.ts#L254-L285)
 - **Queueing.** Each plugin location runs up to two reviews concurrently and queues up to
   eight more in arrival order. `timeoutMs` limits the wait for a slot and gives each review
   a separate deadline once it gets a slot. A full queue or an expired wait leaves the
@@ -54,7 +54,7 @@ marks the configured reviewer. Only requests in the plugin's review scope cross 
 - **After review.** OpenCode can still require human approval under managed policy, even when
   the reviewer allows the action. The terminal shows remaining `ask` requests in `prompt`
   mode. Its built-in `autoaccept` answers ordinary requests with **Allow once** and leaves
-  required approvals for the user. OpenCode handles saving approvals. [OpenCode terminal permission handling](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/tui/src/routes/session/index.tsx#L300-L317)
+  required approvals for the user. OpenCode handles saving approvals. [OpenCode terminal permission handling](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/tui/src/routes/session/index.tsx#L328-L349)
 
 ## Configuration and review data
 
@@ -72,7 +72,7 @@ marks the configured reviewer. Only requests in the plugin's review scope cross 
 
 | Request | Data sent |
 | --- | --- |
-| All reviewed requests | Recent user text within length limits, action type, and permission resources |
+| All reviewed requests | Review policy, recent user text within length limits, action type, and permission resources |
 | Shell | Command, working directory, and any verified external directory targets |
 | Edit | Change size and whether it applies to every match |
 
@@ -91,11 +91,11 @@ File contents, tool output, and attachments stay out of the request. System One 
    review a cross-checkout shell request when the recorded destinations are local, opted in, and
    use the same reviewer configuration.
 
-The adapter checks for shell hooks and uses the host's working-directory context to distinguish
-local execution from a paired machine. Before OpenCode 2.4.2, an unqualified shell working
-directory used the local Location's environment. With newer hosts, missing placement evidence
-keeps the request at `ask`. The plugin can also use final shell metadata when the permission event
-provides it.
+Compound-shell review uses the hooks and invocation evidence OpenCode provides. The adapter uses
+the host's working-directory context to distinguish local execution from a paired machine.
+Before OpenCode 2.4.2, an unqualified shell working directory used the local Location's
+environment. With newer hosts, missing placement evidence keeps the request at `ask`. The
+plugin can also use final shell metadata when the permission event provides it.
 
 The package uses the OpenCode 2.0 SDK and its matching Effect dependency for
 hosts that load plugin dependencies directly. Newer OpenCode hosts supply their
@@ -105,7 +105,8 @@ the original executor on releases that predate durable tools.
 ### Audit log
 
 - **Correlation.** The log includes the session ID, tool-call ID, and action.
-- **Result.** Each entry records the decision, the effect returned by the hook, and the outcome.
+- **Result.** Compare `decision` with `effectFromHook` to see whether the plugin applied the
+  reviewer's verdict. `insufficient-context` means the plugin skipped model review.
   `queue-full` and `queue-timed-out` explain why a request stayed at `ask` before review.
 - **Final permission.** OpenCode's managed policy or the client's answer can change the result
   after the hook.
