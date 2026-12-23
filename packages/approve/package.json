@@ -32,7 +32,10 @@
     "check": "npm test && npm pack --dry-run"
   },
   "dependencies": {
-    "@opencode/plugin": "2.4.5",
-    "effect": "4.1.0"
+    "@opencode/plugin": "2.0.0",
+    "effect": "4.0.0-rc.112"
+  },
+  "devDependencies": {
+    "@opencode/schema": "2.4.5"
   }
 }

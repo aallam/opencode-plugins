@@ -281,7 +281,7 @@ function reviewerFor(config, directory) {
 
 /**
  * Register the approval RPC and review hook using the Promise SDK.
- * The native adapter supplies shell evidence on supported OpenCode versions.
+ * The native adapter supplies shell evidence when the host exposes it.
  */
 export async function setupApproval(context, { scope, readShell } = {}) {
   const { loaded, config, directory, project } =
@@ -467,16 +467,14 @@ export async function setupApproval(context, { scope, readShell } = {}) {
 }
 
 const id = "opencode-approve";
-const shellEvidenceVersions = new Set(["2.5.1", "2.6.7"]);
 export default Plugin.define({
   id,
   effect: (context) =>
     Effect.gen(function* () {
       const scope = yield* Effect.promise(() => approvalScope(context.location));
-      const readShell =
-        scope.project && shellEvidenceVersions.has(context.app.version)
-          ? yield* registerShellEvidence(context)
-          : undefined;
+      const readShell = scope.project
+        ? yield* registerShellEvidence(context)
+        : undefined;
       yield* fromPromise({
         id,
         setup: (promiseContext) =>

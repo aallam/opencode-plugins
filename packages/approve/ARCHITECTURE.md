@@ -81,9 +81,9 @@ File contents, tool output, and attachments stay out of the request. System One 
 
 ### How shell calls are verified
 
-1. **Capture.** On OpenCode v2.5.1 and v2.6.7, the plugin wraps the built-in shell's start phase
-   and keeps the invocation in the call's Effect context. OpenCode retains its native wait and
-   cancel phases.
+1. **Capture.** The plugin wraps the built-in shell's executor or durable start phase and
+   keeps the invocation in the call's Effect context. OpenCode retains its native wait and cancel
+   phases.
 2. **Match.** At permission evaluation, the plugin matches the session, message, and tool-call IDs.
    It reads the command and directory after shell hooks have run and checks that the invocation
    still matches before applying the verdict.
@@ -91,10 +91,16 @@ File contents, tool output, and attachments stay out of the request. System One 
    review a cross-checkout shell request when the recorded destinations are local, opted in, and
    use the same reviewer configuration.
 
-The adapter is version-gated because it uses the host's working-directory context to distinguish
-local execution from a paired machine. On other builds, the plugin can verify the working
-directory and inferred targets when OpenCode supplies final shell metadata. Without that metadata,
-automatic approval requires the permission resource to match the complete command from the tool call.
+The adapter checks for shell hooks and uses the host's working-directory context to distinguish
+local execution from a paired machine. Before OpenCode 2.4.2, an unqualified shell working
+directory used the local Location's environment. With newer hosts, missing placement evidence
+keeps the request at `ask`. The plugin can also use final shell metadata when the permission event
+provides it.
+
+The package uses the OpenCode 2.0 SDK and its matching Effect dependency for
+hosts that load plugin dependencies directly. Newer OpenCode hosts supply their
+own SDK and Effect runtime. The adapter preserves their durable phases and wraps
+the original executor on releases that predate durable tools.
 
 ### Audit log
 
