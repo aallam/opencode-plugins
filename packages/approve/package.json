@@ -1,6 +1,6 @@
 {
   "name": "@aallam/opencode-approve",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Configurable, model-assisted permission review for OpenCode v2",
   "type": "module",
   "license": "MIT",
