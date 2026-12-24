@@ -1,3 +1,4 @@
+import { open, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -136,6 +137,38 @@ export async function openSqliteReadWrite(path: string): Promise<OpenResult> {
   return openExistingSqlite(path, false);
 }
 
+function sqliteUrl(path: string, params: Record<string, string>): string {
+  const url = pathToFileURL(resolve(path));
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return url.href;
+}
+
+async function isWalDatabase(path: string): Promise<boolean> {
+  const handle = await open(path, "r").catch(() => undefined);
+  if (!handle) return false;
+  try {
+    const header = Buffer.alloc(20);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    return bytesRead >= header.length && (header[18] === 2 || header[19] === 2);
+  } catch {
+    return false;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readOnlyPlans(path: string): Promise<("normal" | "immutable")[]> {
+  if (!(await isWalDatabase(path))) return ["normal"];
+  const [wal, shm] = await Promise.all([
+    stat(`${path}-wal`).catch(() => undefined),
+    stat(`${path}-shm`).catch(() => undefined),
+  ]);
+  const pendingWal = (wal?.size ?? 0) > 0;
+  if (pendingWal) return ["normal"];
+  if (wal && shm) return ["normal", "immutable"];
+  return ["immutable", "normal"];
+}
+
 async function openExistingSqlite(path: string, readOnly: boolean): Promise<OpenResult> {
   if (path === ":memory:") {
     return { ok: false, reason: "in-memory database (:memory:) has no file to read" };
@@ -144,16 +177,32 @@ async function openExistingSqlite(path: string, readOnly: boolean): Promise<Open
     return { ok: false, reason: "empty database path" };
   }
 
+  const plans = readOnly ? await readOnlyPlans(path) : (["normal"] as const);
+  let failure: OpenResult | undefined;
+  for (const plan of plans) {
+    const result = await openSqliteAttempt(path, readOnly, plan === "immutable");
+    if (result.ok) return result;
+    failure = result;
+  }
+  return failure ?? { ok: false, reason: `cannot open ${path}` };
+}
+
+async function openSqliteAttempt(
+  path: string,
+  readOnly: boolean,
+  immutable: boolean,
+): Promise<OpenResult> {
+  const immutableUrl = immutable ? sqliteUrl(path, { mode: "ro", immutable: "1" }) : undefined;
   let db: SqliteDb;
   try {
     if (isBunRuntime()) {
       const mod = await import("bun:sqlite");
-      db = makeDb(bunPrimitives(new mod.Database(path, { readonly: readOnly, create: false })));
+      const target = immutableUrl ?? path;
+      db = makeDb(bunPrimitives(new mod.Database(target, { readonly: readOnly, create: false })));
     } else {
       const mod = await loadNodeSqlite();
-      const url = pathToFileURL(resolve(path));
-      url.searchParams.set("mode", "rw");
-      db = makeDb(nodePrimitives(new mod.DatabaseSync(readOnly ? path : url.href, { readOnly })));
+      const target = immutableUrl ?? (readOnly ? path : sqliteUrl(path, { mode: "rw" }));
+      db = makeDb(nodePrimitives(new mod.DatabaseSync(target, { readOnly })));
     }
   } catch (error) {
     return { ok: false, reason: `cannot open ${path}: ${describeError(error)}` };
