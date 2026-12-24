@@ -105,6 +105,12 @@ async function browseArchived(context) {
   let fetchPage = true;
   let current;
 
+  // OpenCode restores the previous focus target on a 1 ms timer after a dialog
+  // closes. Let that run before opening another dialog so it captures the
+  // original composer instead of the dialog being replaced.
+  const waitForDialogFocusRestore = () =>
+    new Promise((resolve) => setTimeout(resolve, 5));
+
   for (;;) {
     if (fetchPage) {
       const page = await context.client.session.list(
@@ -151,18 +157,22 @@ async function browseArchived(context) {
 
     if (selected === loadMore) {
       fetchPage = true;
+      await waitForDialogFocusRestore();
       continue;
     }
     if (!selected) return;
 
     current = selected;
+    await waitForDialogFocusRestore();
     const restored = await previewArchivedSession(context, sessions.get(selected));
     if (restored) {
+      await waitForDialogFocusRestore();
       if (!context.ui.tabs.focus(selected)) {
         context.ui.router.navigate({ type: "session", sessionID: selected });
       }
       return;
     }
     fetchPage = false;
+    await waitForDialogFocusRestore();
   }
 }
