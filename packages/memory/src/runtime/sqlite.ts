@@ -107,10 +107,38 @@ function isBunRuntime(): boolean {
   return typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
 }
 
+let nodeSqlite: Promise<typeof import("node:sqlite")> | undefined;
+
 async function loadNodeSqlite(): Promise<typeof import("node:sqlite")> {
-  // Keep the specifier dynamic so bundlers do not rewrite `node:sqlite`.
-  const specifier = "node:sqlite";
-  return (await import(specifier)) as typeof import("node:sqlite");
+  nodeSqlite ??= importNodeSqlite();
+  return nodeSqlite;
+}
+
+async function importNodeSqlite(): Promise<typeof import("node:sqlite")> {
+  // Node emits an ExperimentalWarning when node:sqlite loads. Suppress only that warning so CLI
+  // output stays usable while other warnings continue to surface.
+  const original = process.emitWarning;
+  process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
+    const options = args[0];
+    const type =
+      typeof options === "string"
+        ? options
+        : options !== null && typeof options === "object" && "type" in options
+          ? (options as { type?: unknown }).type
+          : undefined;
+    const message = typeof warning === "string" ? warning : warning.message;
+    if (type === "ExperimentalWarning" && message.startsWith("SQLite is an experimental feature")) {
+      return;
+    }
+    return Reflect.apply(original, process, [warning, ...args]);
+  }) as typeof process.emitWarning;
+  try {
+    // Keep the specifier dynamic so bundlers do not rewrite `node:sqlite`.
+    const specifier = "node:sqlite";
+    return (await import(specifier)) as typeof import("node:sqlite");
+  } finally {
+    process.emitWarning = original;
+  }
 }
 
 /** Opens or creates a SQLite file, preferring Bun's driver when available. */
