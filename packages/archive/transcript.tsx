@@ -1,6 +1,6 @@
 import type { SessionMessageInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin/tui";
-import { SyntaxStyle, TextAttributes } from "@opentui/core";
+import { SyntaxStyle, TextAttributes, type RGBA } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/solid";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
@@ -38,6 +38,7 @@ function Transcript(props: {
   const { context, session } = props;
   const dimensions = useTerminalDimensions();
   const theme = context.theme;
+  const userBorderColor = userMessageBorderColor(context, session.value, theme);
   const controller = new AbortController();
   const { signal } = controller;
   const syntaxStyle = createMarkdownSyntaxStyle(theme, context.renderer.nativeScene);
@@ -177,47 +178,14 @@ function Transcript(props: {
           <text fg={theme.text.muted}>No conversation text in the loaded messages.</text>
         </Show>
         <For each={page()?.messages}>
-          {(message) => {
-            const isUser = message.author === "You";
-            return (
-              <box flexDirection="column" gap={1} paddingBottom={2}>
-                <box flexDirection="row" alignItems="center" gap={1}>
-                  <text
-                    fg={isUser ? theme.markdown.link : theme.markdown.heading}
-                    attributes={TextAttributes.BOLD}
-                    wrapMode="none"
-                  >
-                    {isUser ? "You" : "Assistant"}
-                  </text>
-                  <box
-                    flexGrow={1}
-                    border={["bottom"]}
-                    borderColor={theme.border.base}
-                    height={1}
-                  />
-                </box>
-                <box
-                  flexDirection="column"
-                  flexShrink={0}
-                  paddingX={isUser ? 2 : 0}
-                  paddingY={isUser ? 1 : 0}
-                  backgroundColor={isUser ? theme.background.raised.base : undefined}
-                >
-                  <markdown
-                    content={message.text}
-                    syntaxStyle={syntaxStyle}
-                    fg={theme.markdown.text}
-                    conceal
-                    tableOptions={{
-                      style: "grid",
-                      cellPaddingX: 1,
-                      borderColor: theme.border.base,
-                    }}
-                  />
-                </box>
-              </box>
-            );
-          }}
+          {(message) => (
+            <TranscriptMessageView
+              message={message}
+              theme={theme}
+              syntaxStyle={syntaxStyle}
+              userBorderColor={userBorderColor}
+            />
+          )}
         </For>
       </scrollbox>
       <Show when={error()}>
@@ -372,18 +340,100 @@ function createMarkdownSyntaxStyle(
   return SyntaxStyle.fromStyles(styles, scene);
 }
 
-type TranscriptMessage = { author: "You" | "Assistant"; text: string };
+type TranscriptMessage = { role: "user" | "assistant"; text: string };
+
+const USER_MESSAGE_BORDER_CHARS = {
+  topLeft: "",
+  bottomLeft: "",
+  vertical: "┃",
+  topRight: "",
+  bottomRight: "",
+  horizontal: " ",
+  bottomT: "",
+  topT: "",
+  cross: "",
+  leftT: "",
+  rightT: "",
+};
+
+function TranscriptMessageView(props: {
+  message: TranscriptMessage;
+  theme: Plugin.Context["theme"];
+  syntaxStyle: SyntaxStyle;
+  userBorderColor: RGBA;
+}) {
+  const { message, theme } = props;
+  return (
+    <box marginTop={1} flexShrink={0}>
+      <Show
+        when={message.role === "user"}
+        fallback={
+          <box paddingLeft={3} flexShrink={0}>
+            <markdown
+              content={message.text.trim()}
+              syntaxStyle={props.syntaxStyle}
+              fg={theme.markdown.text}
+              conceal
+              tableOptions={{
+                style: "grid",
+                cellPaddingX: 1,
+                borderColor: theme.border.base,
+              }}
+            />
+          </box>
+        }
+      >
+        <box
+          border={["left"]}
+          borderColor={props.userBorderColor}
+          customBorderChars={USER_MESSAGE_BORDER_CHARS}
+          backgroundColor={theme.background.raised.high}
+        >
+          <box
+            paddingTop={1}
+            paddingBottom={1}
+            paddingLeft={2}
+            paddingRight={2}
+            backgroundColor={theme.background.raised.high}
+            flexShrink={0}
+          >
+            <text fg={theme.text.base} wrapMode="word">
+              {message.text}
+            </text>
+          </box>
+        </box>
+      </Show>
+    </box>
+  );
+}
+
+function userMessageBorderColor(
+  context: Plugin.Context,
+  sessionID: string,
+  theme: Plugin.Context["theme"],
+): RGBA {
+  const agents = (context.data.location.agent.list() ?? []).filter(
+    (agent) => !agent.hidden,
+  );
+  const agentID = context.data.session.get(sessionID)?.agent ?? "build";
+  const index = agents.findIndex((agent) => agent.id === agentID);
+  const agent = index === -1 ? undefined : agents[index];
+  if (agent?.color) return RGBA.fromHex(agent.color);
+  const palette = theme.categorical.map((scale) => scale[200]);
+  if (palette.length > 0) return palette[(index === -1 ? 0 : index) % palette.length];
+  return theme.border.base;
+}
 
 function transcriptText(message: SessionMessageInfo): TranscriptMessage[] {
   if (message.type === "user" && message.text.trim()) {
-    return [{ author: "You", text: message.text }];
+    return [{ role: "user", text: message.text }];
   }
   if (message.type === "assistant") {
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)
       .join("\n\n");
-    if (text.trim()) return [{ author: "Assistant", text }];
+    if (text.trim()) return [{ role: "assistant", text }];
   }
   return [];
 }
