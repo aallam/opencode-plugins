@@ -15,7 +15,8 @@ opencode plugin add @aallam/opencode-archive
 ```
 
 Open a new OpenCode terminal, enter a session, and run `/archive`. You can also open
-the command palette with `Ctrl+P` and choose **Archive current session**.
+the command palette with `Ctrl+P` and choose **Archive current session**. Confirm the
+prompt to archive the session and close its tab.
 
 If you installed an earlier local copy, remove its entry from `cli.json` and remove
 its link or directory from `~/.config/opencode/plugins/` before using the npm package.

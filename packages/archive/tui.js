@@ -13,38 +13,50 @@ export default Plugin.define({
 
       changingArchive = true;
       try {
-        await context.client.session.update({
-          sessionID: route.sessionID,
-          archived,
-        });
-      } catch (error) {
-        const fallback = archived
-          ? "Could not archive session"
-          : "Could not unarchive session";
+        if (archived) {
+          const confirmed = await context.ui.dialog.confirm({
+            title: "Archive session",
+            message:
+              "Archive this session and close its tab? You can restore it from /archived.",
+            label: { confirm: "Archive", cancel: "Cancel" },
+          });
+          if (!confirmed) return;
+        }
+
+        try {
+          await context.client.session.update({
+            sessionID: route.sessionID,
+            archived,
+          });
+        } catch (error) {
+          const fallback = archived
+            ? "Could not archive session"
+            : "Could not unarchive session";
+          context.ui.toast.show({
+            message: error instanceof Error ? error.message : fallback,
+            variant: "error",
+          });
+          return;
+        }
+
+        if (archived) {
+          const current = context.ui.router.current();
+          const closed = context.ui.tabs.close(route.sessionID);
+          if (
+            !closed &&
+            current.type === "session" &&
+            current.sessionID === route.sessionID
+          ) {
+            context.ui.router.navigate({ type: "home" });
+          }
+        }
         context.ui.toast.show({
-          message: error instanceof Error ? error.message : fallback,
-          variant: "error",
+          message: archived ? "Session archived" : "Session unarchived",
+          variant: "success",
         });
-        return;
       } finally {
         changingArchive = false;
       }
-
-      if (archived) {
-        const current = context.ui.router.current();
-        const closed = context.ui.tabs.close(route.sessionID);
-        if (
-          !closed &&
-          current.type === "session" &&
-          current.sessionID === route.sessionID
-        ) {
-          context.ui.router.navigate({ type: "home" });
-        }
-      }
-      context.ui.toast.show({
-        message: archived ? "Session archived" : "Session unarchived",
-        variant: "success",
-      });
     };
 
     context.keymap.layer(() => ({
