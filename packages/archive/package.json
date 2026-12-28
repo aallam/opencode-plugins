@@ -17,6 +17,7 @@
     "./tui": "./tui.js"
   },
   "files": [
+    "confirm.tsx",
     "tui.js",
     "transcript.tsx"
   ],

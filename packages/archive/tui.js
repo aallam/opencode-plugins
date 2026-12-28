@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui";
+import { confirmArchiveSession } from "./confirm.tsx";
 import { previewArchivedSession } from "./transcript.tsx";
 
 export default Plugin.define({
@@ -13,15 +14,7 @@ export default Plugin.define({
 
       changingArchive = true;
       try {
-        if (archived) {
-          const confirmed = await context.ui.dialog.confirm({
-            title: "Archive session",
-            message:
-              "Archive this session and close its tab? You can restore it from /archived.",
-            label: { confirm: "Archive", cancel: "Cancel" },
-          });
-          if (!confirmed) return;
-        }
+        if (archived && !(await confirmArchiveSession(context))) return;
 
         try {
           await context.client.session.update({
