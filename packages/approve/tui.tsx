@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui";
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, For, onMount, Show } from "solid-js";
 import { reviewSummary, reviewTime } from "./activity.js";
 import { ApprovalReview } from "./rpc.js";
 
@@ -21,6 +21,7 @@ type ReviewStarted = {
   readonly sessionID: string;
   readonly callID: string;
   readonly action: string;
+  readonly detail: string;
   readonly reviewerType: string;
   readonly model: string;
 };
@@ -217,9 +218,19 @@ function ReviewLogPanel(props: {
   const context = props.context;
   const theme = context.theme;
   const rpc = context.client.rpc(ApprovalReview);
+  let scroll: { focus(): void } | undefined;
+  onMount(() => scroll?.focus());
   const rootSessionID = () => props.rootFor(props.panel.sessionID);
   const active = () =>
     props.activeReviews().get(rootSessionID()) ?? [];
+  const [expanded, setExpanded] = createSignal(new Set<string>());
+  const toggleExpanded = (callID: string) =>
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (next.has(callID)) next.delete(callID);
+      else next.add(callID);
+      return next;
+    });
   const [log] = createResource(
     () => ({
       sessionID: rootSessionID(),
@@ -272,8 +283,8 @@ function ReviewLogPanel(props: {
           Approval review log
         </text>
         <text fg={theme.text.muted} wrapMode="word">
-          Decision and chat reviewer calls for this session. Request details
-          stay hidden.
+          Decision and chat reviewer calls for this session. Click a command to
+          expand or collapse it.
         </text>
         <box border={["bottom"]} borderColor={theme.border.base} height={1} />
       </box>
@@ -292,7 +303,11 @@ function ReviewLogPanel(props: {
           </For>
         </box>
       </Show>
-      <scrollbox flexGrow={1} minHeight={0}>
+      <scrollbox
+        ref={(node) => (scroll = node)}
+        flexGrow={1}
+        minHeight={0}
+      >
         <Show when={!log()}>
           <text fg={theme.text.muted}>Loading reviewer calls…</text>
         </Show>
@@ -313,7 +328,14 @@ function ReviewLogPanel(props: {
           </text>
         </Show>
         <For each={log()?.entries}>
-          {(entry) => <ReviewRow entry={entry} theme={theme} />}
+          {(entry) => (
+            <ReviewRow
+              entry={entry}
+              theme={theme}
+              expanded={expanded().has(entry.callID)}
+              onToggle={() => toggleExpanded(entry.callID)}
+            />
+          )}
         </For>
       </scrollbox>
       <box
@@ -365,6 +387,8 @@ function ReviewLogPanel(props: {
 function ReviewRow(props: {
   entry: ReviewEntry;
   theme: Plugin.Context["theme"];
+  expanded: boolean;
+  onToggle: () => void;
 }) {
   const color = () => {
     const entry = props.entry;
@@ -379,13 +403,36 @@ function ReviewRow(props: {
     return theme.text.base;
   };
   return (
-    <box flexDirection="row" gap={2} flexShrink={0}>
-      <text fg={props.theme.text.muted} wrapMode="none">
-        {reviewTime(props.entry.at) || "--:--:--"}
-      </text>
-      <text fg={color()} wrapMode="none" truncate>
-        {reviewSummary(props.entry)}
-      </text>
+    <box
+      flexDirection="column"
+      marginBottom={1}
+      flexShrink={0}
+      onMouseUp={() => props.onToggle()}
+    >
+      <box flexDirection="row" gap={2}>
+        <text fg={props.theme.text.muted} wrapMode="none">
+          {reviewTime(props.entry.at) || "--:--:--"}
+        </text>
+        <text fg={color()} wrapMode="none" truncate>
+          {reviewSummary(props.entry)}
+        </text>
+      </box>
+      <Show when={props.entry.detail}>
+        <box flexDirection="row" paddingLeft={10} gap={1} flexShrink={0}>
+          <text fg={props.theme.text.muted} wrapMode="none">
+            {props.expanded ? "▾" : "▸"}
+          </text>
+          <box flexGrow={1} minWidth={0}>
+            <text
+              fg={props.theme.text.base}
+              wrapMode={props.expanded ? "word" : "none"}
+              truncate={!props.expanded}
+            >
+              {props.entry.detail}
+            </text>
+          </box>
+        </box>
+      </Show>
     </box>
   );
 }

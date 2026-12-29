@@ -7,6 +7,7 @@ const entry = (sessionID, callID, extra = {}) => ({
   sessionID,
   callID,
   action: "shell",
+  detail: "git status --short",
   reviewerType: "systemone",
   model: "d3",
   outcome: "reviewed",

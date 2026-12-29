@@ -917,6 +917,7 @@ test("records and emits decision model review calls", async (t) => {
     sessionID: "session",
     callID: "call",
     action: "shell",
+    detail: "git status --short",
     reviewerType: "systemone",
     model: "fixture",
   });
@@ -924,6 +925,7 @@ test("records and emits decision model review calls", async (t) => {
   assert.equal(entry.sessionID, "session");
   assert.equal(entry.callID, "call");
   assert.equal(entry.action, "shell");
+  assert.equal(entry.detail, "git status --short");
   assert.equal(entry.reviewerType, "systemone");
   assert.equal(entry.model, "fixture");
   assert.equal(entry.outcome, "reviewed");
@@ -931,7 +933,8 @@ test("records and emits decision model review calls", async (t) => {
   assert.equal(entry.effect, "allow");
   assert.ok(Number.isInteger(entry.durationMs));
   assert.ok(entry.durationMs >= 0);
-  assert.ok(!JSON.stringify(entry).includes("git status"));
+  assert.ok(!JSON.stringify(entry).includes("Inspect this repository."));
+  assert.ok(!JSON.stringify(entry).includes("File contents"));
   assert.deepEqual(await f.sessionLog("session"), { entries: [entry] });
 });
 
@@ -956,6 +959,7 @@ test("records chat reviewer calls with their model and verdict", async (t) => {
   assert.equal((await f.evaluate()).effect, "ask");
   const { entries } = await f.sessionLog("session");
   assert.equal(entries.length, 1);
+  assert.equal(entries[0].detail, "readme.txt");
   assert.equal(entries[0].reviewerType, "chat-completions");
   assert.equal(entries[0].decision, "ask");
   assert.equal(entries[0].outcome, "reviewed");

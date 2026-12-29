@@ -386,6 +386,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
       let attempted = false;
       let decisionKnown = false;
       let activitySessionID = event.sessionID;
+      let activityDetail = event.action;
       let reviewStartedAt = 0;
       try {
         release = await acquireReviewSlot(queueSignal);
@@ -435,6 +436,12 @@ export async function setupApproval(context, { scope, readShell } = {}) {
           if (!scope) return;
           signal.throwIfAborted();
           activitySessionID = rootSessionID;
+          const detail =
+            event.action === "shell"
+              ? scope.details.command
+              : event.resources[0];
+          if (typeof detail === "string" && detail.trim())
+            activityDetail = detail;
           reviewStartedAt = performance.now();
           attempted = true;
           await emitActivity(rpc, "reviewStarted", {
@@ -442,6 +449,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
             sessionID: activitySessionID,
             callID: event.source.id,
             action: event.action,
+            detail: activityDetail,
             reviewerType: reviewer.type,
             model: reviewer.model,
           });
@@ -498,6 +506,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
             sessionID: activitySessionID,
             callID: event.source.id,
             action: event.action,
+            detail: activityDetail,
             reviewerType: reviewer.type,
             model: reviewer.model,
             outcome,
