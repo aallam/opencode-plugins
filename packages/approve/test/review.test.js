@@ -127,7 +127,9 @@ async function fixture(t, options = {}) {
   }
   let hook;
   let sessionReview;
+  let sessionLog;
   let messages;
+  const events = [];
   const settings = new Map();
   const dispose = await setupApproval({
     location: {
@@ -146,7 +148,15 @@ async function fixture(t, options = {}) {
       register: async (definition, handlers) => {
         assert.equal(definition, ApprovalReview);
         sessionReview = handlers.sessionReview;
-        return { dispose() {} };
+        sessionLog = handlers.sessionLog;
+        return {
+          dispose() {},
+          events: {
+            emit: async (name, data) => {
+              events.push({ name, data });
+            },
+          },
+        };
       },
     },
     storage: {
@@ -175,9 +185,16 @@ async function fixture(t, options = {}) {
     outside,
     related,
     link: join(project, "outside-link"),
+    events,
     async sessionReview(command, sessionID = "session") {
       return sessionReview(
         { sessionID, command },
+        { signal: AbortSignal.timeout(2000) },
+      );
+    },
+    async sessionLog(sessionID = "session", limit) {
+      return sessionLog(
+        { sessionID, ...(limit ? { limit } : {}) },
         { signal: AbortSignal.timeout(2000) },
       );
     },
@@ -883,6 +900,108 @@ test("keeps subagent requests at ask when their ancestry or user context is unav
   assert.equal((await f.evaluate()).effect, "ask");
   assert.equal(f.calls.length, 0);
   await f.audit();
+});
+
+test("records and emits decision model review calls", async (t) => {
+  const f = await fixture(t);
+  assert.equal(
+    (await f.evaluate("shell", ["git status --short"])).effect,
+    "allow",
+  );
+  assert.deepEqual(
+    f.events.map((event) => event.name),
+    ["reviewStarted", "reviewFinished"],
+  );
+  assert.deepEqual(f.events[0].data, {
+    at: f.events[0].data.at,
+    sessionID: "session",
+    callID: "call",
+    action: "shell",
+    reviewerType: "systemone",
+    model: "fixture",
+  });
+  const entry = f.events[1].data;
+  assert.equal(entry.sessionID, "session");
+  assert.equal(entry.callID, "call");
+  assert.equal(entry.action, "shell");
+  assert.equal(entry.reviewerType, "systemone");
+  assert.equal(entry.model, "fixture");
+  assert.equal(entry.outcome, "reviewed");
+  assert.equal(entry.decision, "allow");
+  assert.equal(entry.effect, "allow");
+  assert.ok(Number.isInteger(entry.durationMs));
+  assert.ok(entry.durationMs >= 0);
+  assert.ok(!JSON.stringify(entry).includes("git status"));
+  assert.deepEqual(await f.sessionLog("session"), { entries: [entry] });
+});
+
+test("records chat reviewer calls with their model and verdict", async (t) => {
+  const f = await fixture(t, {
+    config: ({ reviewer }) => ({
+      reviewer: { ...reviewer, type: "chat-completions" },
+    }),
+    respond(res) {
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: '{"decision":"ask"}' },
+            },
+          ],
+        }),
+      );
+    },
+  });
+  assert.equal((await f.evaluate()).effect, "ask");
+  const { entries } = await f.sessionLog("session");
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].reviewerType, "chat-completions");
+  assert.equal(entries[0].decision, "ask");
+  assert.equal(entries[0].outcome, "reviewed");
+});
+
+test("logs reviewer failures without inventing a verdict", async (t) => {
+  const f = await fixture(t, { respond: (res) => answer(res, "execute") });
+  assert.equal((await f.evaluate()).effect, "ask");
+  const finished = f.events.find(
+    (event) => event.name === "reviewFinished",
+  ).data;
+  assert.equal(finished.outcome, "reviewer-error");
+  assert.equal(finished.effect, "ask");
+  assert.ok(!("decision" in finished));
+  assert.deepEqual(await f.sessionLog("session"), { entries: [finished] });
+});
+
+test("does not log requests that never reach the reviewer", async (t) => {
+  const f = await fixture(t);
+  await f.evaluate("read", [f.secret]);
+  f.setMessages([{ type: "user", text: "api_key=synthetic-secret-value" }]);
+  await f.evaluate();
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(await f.sessionLog("session"), { entries: [] });
+});
+
+test("attributes subagent reviews to the root session and returns newest first", async (t) => {
+  const f = await fixture(t, {
+    sessions: { session: { parentID: "root" }, root: {} },
+    sessionMessages: {
+      root: [{ type: "user", text: "Inspect this repository." }],
+    },
+  });
+  f.setMessages(undefined);
+  await f.evaluate("read", ["readme.txt"], { sessionID: "session" });
+  f.setMessages(shellMessages("git status --short"));
+  await f.evaluate("shell", ["git status --short"], { sessionID: "session" });
+  const { entries } = await f.sessionLog("root");
+  assert.equal(entries.length, 2);
+  assert.ok(entries.every((entry) => entry.sessionID === "root"));
+  assert.equal(entries[0].action, "shell");
+  assert.equal(entries[1].action, "read");
+  assert.deepEqual(await f.sessionLog("root", 1), {
+    entries: [entries[0]],
+  });
+  assert.deepEqual(await f.sessionLog("session"), { entries: [] });
 });
 
 test("supports a custom auth header and refuses redirects", async (t) => {

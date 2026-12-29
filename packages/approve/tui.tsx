@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui";
-import { createResource, createSignal, Show } from "solid-js";
+import { createResource, createSignal, For, Show } from "solid-js";
+import { reviewSummary, reviewTime } from "./activity.js";
 import { ApprovalReview } from "./rpc.js";
 
 const unavailableMessages = {
@@ -12,28 +13,82 @@ const unavailableMessages = {
   "unsupported-session":
     "Approval review requires a local session and its parents in the same directory.",
 };
+const logPanelName = "opencode-approve.log";
+const maxLogEntries = 50;
+
+type ReviewStarted = {
+  readonly at: string;
+  readonly sessionID: string;
+  readonly callID: string;
+  readonly action: string;
+  readonly reviewerType: string;
+  readonly model: string;
+};
+
+type ReviewEntry = ReviewStarted & {
+  readonly decision?: "allow" | "ask" | "deny";
+  readonly effect: "allow" | "ask" | "deny";
+  readonly outcome: string;
+  readonly durationMs: number;
+};
 
 export default Plugin.define({
   id: "opencode-approve-tui",
   setup(context) {
+    const rpc = context.client.rpc(ApprovalReview);
     const [statusRevision, setStatusRevision] = createSignal(0);
+    const [logRevision, setLogRevision] = createSignal(0);
+    const [activeReviews, setActiveReviews] = createSignal(
+      new Map<string, ReviewStarted[]>(),
+    );
     const locationFor = (sessionID: string) =>
       context.data.session.get(sessionID)?.location ?? context.location;
+    const rootFor = (sessionID: string) => {
+      try {
+        return context.data.session.root(sessionID) || sessionID;
+      } catch {
+        return sessionID;
+      }
+    };
     const sessionReview = (
       sessionID: string,
       command: "on" | "off" | "status",
       location = locationFor(sessionID),
-    ) =>
-      context.client
-        .rpc(ApprovalReview)
-        .sessionReview({ sessionID, command }, { location });
+    ) => rpc.sessionReview({ sessionID, command }, { location });
+
+    const stopStarted = rpc.events.on("reviewStarted", (event) => {
+      const review = event.data as ReviewStarted;
+      setActiveReviews((previous) => {
+        const next = new Map(previous);
+        next.set(review.sessionID, [
+          ...(previous.get(review.sessionID) ?? []),
+          review,
+        ]);
+        return next;
+      });
+    });
+    const stopFinished = rpc.events.on("reviewFinished", (event) => {
+      const review = event.data as ReviewEntry;
+      setActiveReviews((previous) => {
+        const current = previous.get(review.sessionID);
+        if (!current) return previous;
+        const remaining = current.filter(
+          (item) => item.callID !== review.callID,
+        );
+        const next = new Map(previous);
+        if (remaining.length) next.set(review.sessionID, remaining);
+        else next.delete(review.sessionID);
+        return next;
+      });
+      setLogRevision((revision) => revision + 1);
+    });
 
     context.keymap.layer(() => ({
       mode: "global",
       commands: [
         {
           id: "approval-review.session",
-          title: "Show approval review status",
+          title: "Control approval review",
           group: "Session",
           palette: true,
           slash: { name: "approve", arguments: true },
@@ -43,9 +98,21 @@ export default Plugin.define({
             if (route.type !== "session") return;
 
             const command = input?.trim() || "status";
-            if (command !== "on" && command !== "off" && command !== "status") {
+            if (command === "log") {
+              if (!context.ui.panel.open(logPanelName)) {
+                context.ui.toast.show({
+                  message: "Open a session to view the approval review log.",
+                });
+              }
+              return;
+            }
+            if (
+              command !== "on" &&
+              command !== "off" &&
+              command !== "status"
+            ) {
               context.ui.toast.show({
-                message: "Usage: /approve on|off|status",
+                message: "Usage: /approve on|off|status|log",
               });
               return;
             }
@@ -111,5 +178,214 @@ export default Plugin.define({
         );
       },
     });
+
+    context.ui.slot({
+      append: "session.panel",
+      render: (panel) => (
+        <Show when={panel.name === logPanelName}>
+          <ReviewLogPanel
+            context={context}
+            panel={panel}
+            activeReviews={activeReviews}
+            logRevision={logRevision}
+            rootFor={rootFor}
+            locationFor={locationFor}
+          />
+        </Show>
+      ),
+    });
+
+    return () => {
+      stopStarted();
+      stopFinished();
+    };
   },
 });
+
+function ReviewLogPanel(props: {
+  context: Plugin.Context;
+  panel: {
+    readonly sessionID: string;
+    readonly close: () => void;
+    readonly toggleFullscreen: () => void;
+  };
+  activeReviews: () => ReadonlyMap<string, readonly ReviewStarted[]>;
+  logRevision: () => number;
+  rootFor: (sessionID: string) => string;
+  locationFor: (sessionID: string) => Plugin.Context["location"];
+}) {
+  const context = props.context;
+  const theme = context.theme;
+  const rpc = context.client.rpc(ApprovalReview);
+  const rootSessionID = () => props.rootFor(props.panel.sessionID);
+  const active = () =>
+    props.activeReviews().get(rootSessionID()) ?? [];
+  const [log] = createResource(
+    () => ({
+      sessionID: rootSessionID(),
+      revision: props.logRevision(),
+    }),
+    async ({ sessionID }) => {
+      try {
+        const result = await rpc.sessionLog(
+          { sessionID, limit: maxLogEntries },
+          { location: props.locationFor(sessionID) },
+        );
+        return { entries: result.entries as ReviewEntry[], failed: false };
+      } catch {
+        return { entries: [] as ReviewEntry[], failed: true };
+      }
+    },
+  );
+
+  context.keymap.layer(() => ({
+    commands: [
+      {
+        bind: "escape",
+        title: "Close",
+        group: "Approval review log",
+        run: props.panel.close,
+      },
+      {
+        bind: "f",
+        title: "Toggle fullscreen",
+        group: "Approval review log",
+        run: props.panel.toggleFullscreen,
+      },
+    ],
+  }));
+
+  return (
+    <box
+      flexDirection="column"
+      paddingX={2}
+      paddingY={1}
+      gap={1}
+      flexGrow={1}
+    >
+      <box flexDirection="column" gap={1} flexShrink={0}>
+        <text
+          fg={theme.markdown.heading}
+          wrapMode="none"
+          truncate
+        >
+          Approval review log
+        </text>
+        <text fg={theme.text.muted} wrapMode="word">
+          Decision and chat reviewer calls for this session. Request details
+          stay hidden.
+        </text>
+        <box border={["bottom"]} borderColor={theme.border.base} height={1} />
+      </box>
+      <Show when={active().length > 0}>
+        <box flexDirection="column" flexShrink={0}>
+          <For each={active()}>
+            {(review) => (
+              <text
+                fg={theme.text.action.primary.focused}
+                wrapMode="none"
+                truncate
+              >
+                {`Reviewing ${review.action} · ${review.model} (${review.reviewerType})…`}
+              </text>
+            )}
+          </For>
+        </box>
+      </Show>
+      <scrollbox flexGrow={1} minHeight={0}>
+        <Show when={!log()}>
+          <text fg={theme.text.muted}>Loading reviewer calls…</text>
+        </Show>
+        <Show when={log()?.failed}>
+          <text fg={theme.text.feedback.error.base} wrapMode="word">
+            Could not load the approval review log.
+          </text>
+        </Show>
+        <Show
+          when={
+            log() &&
+            !log()?.failed &&
+            log()?.entries.length === 0
+          }
+        >
+          <text fg={theme.text.muted} wrapMode="word">
+            No reviewer calls in this session yet.
+          </text>
+        </Show>
+        <For each={log()?.entries}>
+          {(entry) => <ReviewRow entry={entry} theme={theme} />}
+        </For>
+      </scrollbox>
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        alignItems="center"
+        gap={2}
+        border={["top"]}
+        borderColor={theme.border.base}
+        paddingTop={1}
+        flexShrink={0}
+      >
+        <box flexDirection="row" gap={2}>
+          <box
+            flexDirection="row"
+            gap={1}
+            onMouseUp={() => props.panel.close()}
+          >
+            <text fg={theme.text.muted} wrapMode="none">
+              esc
+            </text>
+            <text fg={theme.text.base} wrapMode="none">
+              Close
+            </text>
+          </box>
+          <box
+            flexDirection="row"
+            gap={1}
+            onMouseUp={() => props.panel.toggleFullscreen()}
+          >
+            <text fg={theme.text.muted} wrapMode="none">
+              f
+            </text>
+            <text fg={theme.text.base} wrapMode="none">
+              Fullscreen
+            </text>
+          </box>
+        </box>
+        <Show when={log.loading && log()}>
+          <text fg={theme.text.muted} wrapMode="none">
+            Refreshing…
+          </text>
+        </Show>
+      </box>
+    </box>
+  );
+}
+
+function ReviewRow(props: {
+  entry: ReviewEntry;
+  theme: Plugin.Context["theme"];
+}) {
+  const color = () => {
+    const entry = props.entry;
+    const theme = props.theme;
+    if (
+      entry.outcome === "reviewer-error" ||
+      entry.outcome === "timed-out"
+    )
+      return theme.text.feedback.error.base;
+    if (entry.decision === "allow") return theme.text.feedback.success.base;
+    if (entry.decision === "deny") return theme.text.feedback.error.base;
+    return theme.text.base;
+  };
+  return (
+    <box flexDirection="row" gap={2} flexShrink={0}>
+      <text fg={props.theme.text.muted} wrapMode="none">
+        {reviewTime(props.entry.at) || "--:--:--"}
+      </text>
+      <text fg={color()} wrapMode="none" truncate>
+        {reviewSummary(props.entry)}
+      </text>
+    </box>
+  );
+}

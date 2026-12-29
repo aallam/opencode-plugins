@@ -117,5 +117,16 @@ executor on releases that predate durable tools.
 - **Final permission.** OpenCode's managed policy or the client's answer can change the result
   after the hook.
 
+### Reviewer call log
+
+- **Events.** The server plugin emits `reviewStarted` and `reviewFinished` RPC events around
+  each reviewer call. Both carry the root session ID, tool-call ID, action, reviewer type, and
+  model. The finished event adds the verdict when available, hook effect, outcome, and duration.
+- **History.** Each plugin location keeps the last 100 reviewer calls in memory. The
+  `sessionLog` RPC method returns matching entries newest first for the `/approve log` session
+  panel. Only calls that reach `review()` are logged; skipped requests stay in the audit log.
+- **Privacy.** Reviewer call events and history omit request text, commands, paths, and file
+  contents.
+
 See the [configuration guide](README.md#configure) for reviewer setup and
 [review data](README.md#review-data) for the audit path.

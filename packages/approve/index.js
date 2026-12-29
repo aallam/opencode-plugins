@@ -3,6 +3,7 @@ import { fromPromise } from "@opencode/plugin/promise/adapter";
 import { Effect } from "effect";
 import { appendFile, mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
+import { createReviewLog } from "./activity.js";
 import { loadConfig, within } from "./config.js";
 import { review } from "./reviewer.js";
 import { ApprovalReview } from "./rpc.js";
@@ -190,6 +191,14 @@ async function audit(path, entry) {
   }
 }
 
+async function emitActivity(registration, name, data) {
+  try {
+    await registration.events.emit(name, data);
+  } catch {
+    // Activity display must never change a permission outcome.
+  }
+}
+
 async function bounded(signal, work) {
   let onAbort;
   try {
@@ -288,6 +297,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
     scope ?? (await approvalScope(context.location));
   const reviewer = project ? reviewerFor(config, directory) : undefined;
   const display = config?.showStatus ? { showStatus: true } : {};
+  const activity = createReviewLog();
 
   const rpc = await context.rpc.register(ApprovalReview, {
     async sessionReview({ sessionID, command }, { signal }) {
@@ -324,6 +334,10 @@ export async function setupApproval(context, { scope, readShell } = {}) {
         status: (await context.storage.get(key)) === true ? "off" : "on",
         ...info,
       };
+    },
+    async sessionLog({ sessionID, limit }, { signal }) {
+      signal.throwIfAborted();
+      return { entries: activity.list(sessionID, limit) };
     },
   });
   if (!project) return () => rpc.dispose();
@@ -369,6 +383,10 @@ export async function setupApproval(context, { scope, readShell } = {}) {
       let signal;
       let decision = "ask";
       let outcome = "insufficient-context";
+      let attempted = false;
+      let decisionKnown = false;
+      let activitySessionID = event.sessionID;
+      let reviewStartedAt = 0;
       try {
         release = await acquireReviewSlot(queueSignal);
         if (!release) {
@@ -416,6 +434,17 @@ export async function setupApproval(context, { scope, readShell } = {}) {
           );
           if (!scope) return;
           signal.throwIfAborted();
+          activitySessionID = rootSessionID;
+          reviewStartedAt = performance.now();
+          attempted = true;
+          await emitActivity(rpc, "reviewStarted", {
+            at: new Date().toISOString(),
+            sessionID: activitySessionID,
+            callID: event.source.id,
+            action: event.action,
+            reviewerType: reviewer.type,
+            model: reviewer.model,
+          });
           const decision = await review(
             reviewer,
             {
@@ -432,6 +461,7 @@ export async function setupApproval(context, { scope, readShell } = {}) {
         });
         if (result) {
           decision = result.decision;
+          decisionKnown = true;
           if (result.paused) {
             outcome = "session-paused";
             return;
@@ -462,6 +492,25 @@ export async function setupApproval(context, { scope, readShell } = {}) {
           effectFromHook: event.effect,
           outcome,
         });
+        if (attempted) {
+          const finished = {
+            at: new Date().toISOString(),
+            sessionID: activitySessionID,
+            callID: event.source.id,
+            action: event.action,
+            reviewerType: reviewer.type,
+            model: reviewer.model,
+            outcome,
+            ...(decisionKnown ? { decision } : {}),
+            effect: event.effect,
+            durationMs: Math.max(
+              0,
+              Math.round(performance.now() - reviewStartedAt),
+            ),
+          };
+          activity.add(finished);
+          await emitActivity(rpc, "reviewFinished", finished);
+        }
       }
     },
   );

@@ -137,6 +137,14 @@ When review is unavailable, the status explains the reason. The on/off choice
 is saved for the top-level session across restarts. The project still needs to
 be opted in through `approval-review.json`.
 
+Use `/approve log` to open the reviewer call log for the current session. The
+panel lists recent decision and chat reviewer calls with their action, model,
+verdict or failure outcome, duration, and the hook effect when it differs from
+the verdict. It updates live while open and includes subagent reviews attributed
+to the top-level session. The panel keeps the last 100 calls per plugin
+location in memory and shows the newest 50 on request. It never includes
+request text. Press `Esc` to close it and `f` to toggle fullscreen.
+
 When review is off, OpenCode handles permissions directly. The terminal's
 `session.permissions` setting still determines how it handles ordinary prompts.
 
