@@ -53,21 +53,27 @@ To answer requests the AI leaves at `ask`, set **Settings → Permissions** to
 
 ### Reviewer endpoints and credentials
 
-Use the full endpoint URL and the model name your host exposes. The example reads
-its credential from `SYSTEMONE_API_KEY`. For short-lived credentials, replace
-the `auth` object with
-`{ "type": "command", "argv": ["/absolute/path/to/token-helper", "token"] }`.
-The helper is invoked directly and must return only the token on stdout.
+Use the full endpoint URL and the model name your host exposes. Supported credential
+sources are:
+
+- `{ "type": "env", "name": "SYSTEMONE_API_KEY" }` reads an environment variable.
+- `{ "type": "command", "argv": ["/absolute/path/to/token-helper", "token"] }`
+  runs the helper directly and uses the token it prints to stdout.
+- Omit `auth` for endpoints that accept unauthenticated requests.
+
 By default either auth method sends an `Authorization: Bearer` header. Set
 `auth.header` to a custom name such as `X-API-Key` to send the token as that
-header's value. For endpoints that accept unauthenticated requests, omit `auth`.
+header's value.
 
-For OpenAI or a compatible Chat Completions service, set `type` to
-`chat-completions`, point `endpoint` at its full `/v1/chat/completions` URL,
-and choose a chat model. Set the auth environment variable to match your
-provider. The chat adapter requests a small JSON decision in the reply.
-SystemOne instead receives a typed `choice` question and returns a decision in
-`answers.review.choice`. Restart OpenCode after changing the configuration.
+Choose the reviewer endpoint shape for your provider:
+
+| Reviewer | `type` | Endpoint | Reply |
+| --- | --- | --- | --- |
+| SystemOne | `systemone` | Full SystemOne endpoint | Receives a typed `choice` question and returns a decision in `answers.review.choice`. |
+| Chat Completions | `chat-completions` | Full `/v1/chat/completions` URL | Requests a small JSON decision in the reply. |
+
+Set `model` and the auth environment variable to match your provider. Restart
+OpenCode after changing the configuration.
 
 ## Automatic approvals
 
@@ -84,22 +90,26 @@ policy, set `reviewer.policyFile` to the absolute path of a user-controlled
 Markdown file up to 16 KiB. Its contents replace the built-in policy. The
 reviewer still follows the plugin's review instructions and response format.
 
-File approvals apply to the built-in `read` and `edit` tools for existing,
-non-sensitive paths in the current project.
-On OpenCode v2, the plugin can approve compound commands from the built-in shell
-tool, including calls from subagents, when it can match the final command and
-working directory to the request. Commands can cross into another local
-checkout if its directory is covered by `projects` and uses the same reviewer
-configuration. OpenCode still handles any separate external-directory permission
-request. Background calls and shell invocations with missing or unverifiable
-evidence keep their native permission handling.
+Eligibility depends on the action:
 
-- **`allow`** approves the current request if the action is eligible. OpenCode
-  can still require human approval under managed policy.
-- **`ask`** leaves OpenCode's prompt in place. Unsupported actions, ambiguous
-  requests, and reviewer failures also leave the prompt in place.
-- **`deny`** leaves the prompt in place by default. Set `"blockOnDeny": true` to
-  block actions the model denies.
+- **Files.** File approvals apply to the built-in `read` and `edit` tools for
+  existing, non-sensitive paths in the current project.
+- **Shell.** On OpenCode v2, the plugin can approve compound commands from the
+  built-in shell tool, including calls from subagents, when it can match the
+  final command and working directory to the request. Commands can cross into
+  another local checkout if its directory is covered by `projects` and uses the
+  same reviewer configuration. OpenCode still handles any separate
+  external-directory permission request.
+- **Other requests.** Background calls and shell invocations with missing or
+  unverifiable evidence keep their native permission handling.
+
+The reviewer returns one of three decisions:
+
+| Decision | Result |
+| --- | --- |
+| `allow` | Approves the current request if the action is eligible. OpenCode can still require human approval under managed policy. |
+| `ask` | Leaves OpenCode's prompt in place. Unsupported actions, ambiguous requests, and reviewer failures also leave the prompt in place. |
+| `deny` | Leaves the prompt in place by default. Set `"blockOnDeny": true` to block actions the model denies. |
 
 Set top-level `"mode": "off"` and restart OpenCode to disable review globally.
 
@@ -129,23 +139,31 @@ supplies its own full reviewer settings, including any credentials or policy fil
 
 ## Control review in a session
 
-In the OpenCode terminal, use `/approver off` to stop model review for the
-top-level session and its subagents. Use `/approver on` to resume it and
-`/approver status` (or `/approver`) to see the effective reviewer and session
-status. These commands apply to the same group when run from a subagent session.
-When review is unavailable, the status explains the reason. The on/off choice
-is saved for the top-level session across restarts. The project still needs to
-be opted in through `approval-review.json`.
+Use `/approver` in an OpenCode terminal session:
 
-Use `/approver log` to open the reviewer call log for the current session. The
-panel lists recent decision and chat reviewer calls with their action, model,
-verdict or failure outcome, duration, and the hook effect when it differs from
-the verdict. Each call also shows the reviewed shell command or file path on
-one line; click it to expand or collapse it. It updates live while open and
-includes subagent reviews attributed to the top-level session. The panel keeps
-the last 100 calls per plugin location in memory and shows the newest 50 on
-request. It omits user messages, file contents, and tool output. Press `Esc` to
-close it and `f` to toggle fullscreen.
+| Command | Effect |
+| --- | --- |
+| `/approver` or `/approver status` | Show the effective reviewer and session status. When review is unavailable, the status explains the reason. |
+| `/approver on` | Resume model review for the top-level session and its subagents. |
+| `/approver off` | Stop model review for the top-level session and its subagents. |
+| `/approver log` | Open the reviewer call log panel for the current session. |
+
+These commands apply to the same group when run from a subagent session. The
+on/off choice is saved for the top-level session across restarts. The project
+still needs to be opted in through `approval-review.json`.
+
+The `/approver log` panel lists recent decision and chat reviewer calls for the
+session. Each entry shows:
+
+- The action, verdict or failure outcome, model, reviewer type, duration, and
+  the hook effect when it differs from the verdict.
+- The reviewed shell command or file path on one line. Click it to expand or
+  collapse it.
+
+The panel updates live while open and includes subagent reviews attributed to
+the top-level session. It keeps the last 100 calls per plugin location in memory
+and shows the newest 50 on request. It omits user messages, file contents, and
+tool output. Press `Esc` to close it and `f` to toggle fullscreen.
 
 When review is off, OpenCode handles permissions directly. The terminal's
 `session.permissions` setting still determines how it handles ordinary prompts.
@@ -163,24 +181,33 @@ option or set it to `false` to hide it again.
 
 ## Review data
 
+### What the reviewer receives
+
 The plugin reviews top-level sessions in opted-in local projects and subagents
-whose entire parent chain uses the same local directory. It sends recent user
-messages from the top-level session within length limits and the resources
-involved in the permission request. Subagent reviews also include recent user
-messages from the subagent session as delegated task context within the same
-length and secret limits, but those messages do not authorize the action.
-Shell reviews include the command, working directory, and any verified
-external directory targets.
-Edit reviews include the size of the change and whether it applies to
-every match. Tool output, assistant messages, file contents, and attachments
-stay out of the request.
-It skips recognized secret patterns, but text and command arguments may still
-contain sensitive data. Use a reviewer approved for the opted-in project.
+whose entire parent chain uses the same local directory. It sends:
+
+- **User context.** Recent user messages from the top-level session within
+  length limits.
+- **Delegated context.** Subagent reviews also include recent user messages from
+  the subagent session as delegated task context within the same length and
+  secret limits. Those messages do not authorize the action.
+- **Shell.** The command, working directory, and any verified external directory
+  targets.
+- **Edit.** The size of the change and whether it applies to every match.
+
+Tool output, assistant messages, file contents, and attachments stay out of the
+request. The plugin skips recognized secret patterns, but text and command
+arguments may still contain sensitive data. Use a reviewer approved for the
+opted-in project.
+
+### Queue and timeout
 
 Parallel requests wait for a review slot. The queue holds up to eight requests
 per plugin location, with two reviews in flight. `timeoutMs` bounds the queue
 wait and the review separately. Requests that exceed either limit stay at
 `ask`.
+
+### Audit log
 
 The local audit lives at `$XDG_STATE_HOME/opencode/approval-review.jsonl`
 (default `~/.local/state/opencode/approval-review.jsonl`). It records the

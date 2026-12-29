@@ -14,9 +14,12 @@ the session history and closes its terminal tab.
 opencode plugin add @aallam/opencode-archive
 ```
 
-Open a new OpenCode terminal, enter a session, and run `/archive`. You can also open
-the command palette with `Ctrl+P` and choose **Archive current session**. Confirm the
-prompt to archive the session and close its tab; **Cancel** is selected by default.
+Open a new OpenCode terminal, enter a session, and archive it:
+
+1. Run `/archive`, or open the command palette with `Ctrl+P` and choose
+   **Archive current session**.
+2. Confirm the prompt to archive the session and close its tab. **Cancel** is
+   selected by default.
 
 If you installed an earlier local copy, remove its entry from `cli.json` and remove
 its link or directory from `~/.config/opencode/plugins/` before using the npm package.
@@ -25,11 +28,14 @@ its link or directory from `~/.config/opencode/plugins/` before using the npm pa
 
 Run `/archived` or choose **Browse archived sessions** from the command palette.
 The picker lists archived sessions across projects on the connected OpenCode
-server. Search the loaded sessions by title, directory, or session ID. Choose
-**Load more archived sessions** to browse older entries. Press Enter to open a
-read-only transcript of user and assistant messages. Scroll with the arrow keys,
-Page Up, or Page Down. Press **Ctrl+L** to load older messages, **Esc** to go back
-to the picker, or **Ctrl+U** to unarchive and open the normal composer.
+server.
+
+- Search the loaded sessions by title, directory, or session ID.
+- Choose **Load more archived sessions** to browse older entries.
+- Press Enter to open a read-only transcript of user and assistant messages.
+- Scroll with the arrow keys, Page Up, or Page Down.
+- Press **Ctrl+L** to load older messages, **Esc** to go back to the picker, or
+  **Ctrl+U** to unarchive and open the normal composer.
 
 For a session you've opened by ID, `/unarchive` or **Unarchive current session**
 restores it to the regular session list.

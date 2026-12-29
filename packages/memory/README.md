@@ -46,8 +46,10 @@ The derived index lives at `~/.cache/opencode-memory/index.db`. Source files rem
 
 Each OpenCode process runs database work on a worker thread per index path. Locations sharing an
 index must use the same source paths and indexing settings. Use a separate `storePath` for locations
-that need different sources. A memory request can time out while SQLite is still finishing its
-operation. OpenCode can continue handling other requests during that wait.
+that need different sources.
+
+A memory request can time out while SQLite is still finishing its operation. OpenCode can continue
+handling other requests during that wait.
 
 ## Install
 
@@ -196,25 +198,45 @@ Run the CLI without a global install by using `npx`.
 npx --yes --package @aallam/opencode-memory@latest opencode-memory status
 ```
 
-Pause is saved in the selected index and survives OpenCode restarts. Writers finish any
-source they already started and skip new work while paused. Recall stays available over the
-existing index. After resume, the next scan picks up changes from the saved checkpoints.
-The controls require an initialized, file-backed index and apply to workers running a plugin
-version that supports them.
+### Pause and resume
 
-`status` shows disk usage (database, WAL, and shared memory), SQLite allocation and reusable
-space, record counts, the last scan, and source errors. Add `--progress` to compare current
-source discovery with stored file checkpoints and errors to estimate
-file coverage. Databases are reported separately so a lagging SQLite checkpoint is not counted as a
-completed file. It is approximate, takes longer, and uses the default source roots plus the current
+Pause is saved in the selected index and survives OpenCode restarts. While paused:
+
+- Writers finish any source they already started and skip new work.
+- Recall stays available over the existing index.
+
+After resume, the next scan picks up changes from the saved checkpoints. The controls require an
+initialized, file-backed index and apply to workers running a plugin version that supports them.
+
+### Status and metrics
+
+`status` shows:
+
+- Disk usage (database, WAL, and shared memory)
+- SQLite allocation and reusable space
+- Record counts, the last scan, and source errors
+
+Add `--progress` to compare current source discovery with stored file checkpoints and errors to
+estimate file coverage. Databases are reported separately so a lagging SQLite checkpoint is not
+counted as a completed file.
+
+The estimate is approximate, takes longer, and uses the default source roots plus the current
 directory for instruction discovery. Custom plugin options are ignored by CLI discovery.
+
 Use `--store <path>` with any command for a non-default index path.
 
+### Purge
+
 Run `opencode-memory purge` to clear the derived index. The command displays the target
-path and asks you to type `purge` in an interactive terminal. After confirmation it pauses
-indexing, waits for the current writer to finish, and clears the index and its checkpoints.
-It then tries to reclaim disk space. Source histories and memory files are kept.
-Indexing stays paused until you run `opencode-memory resume`, which rebuilds from the sources.
+path and asks you to type `purge` in an interactive terminal. After confirmation, it:
+
+1. pauses indexing;
+2. waits for the current writer to finish;
+3. clears the index and its checkpoints;
+4. tries to reclaim disk space.
+
+Source histories and memory files are kept. Indexing stays paused until you run
+`opencode-memory resume`, which rebuilds from the sources.
 
 ## Privacy and safety
 
