@@ -124,7 +124,7 @@ executor on releases that predate durable tools.
   path, reviewer type, and model. The finished event adds the verdict when available, hook
   effect, outcome, and duration.
 - **History.** Each plugin location keeps the last 100 reviewer calls in memory. The
-  `sessionLog` RPC method returns matching entries newest first for the `/approve log` session
+  `sessionLog` RPC method returns matching entries newest first for the `/approver log` session
   panel. Only calls that reach `review()` are logged; skipped requests stay in the audit log.
 - **Privacy.** Reviewer call events and history include the reviewed shell command or file
   path, but omit user messages, file contents, and tool output.

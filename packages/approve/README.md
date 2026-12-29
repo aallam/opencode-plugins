@@ -44,7 +44,7 @@ eligibility rules. Replace the project directory and endpoint with your own.
 }
 ```
 
-Restart OpenCode and run `/approve status` in a session in the opted-in project.
+Restart OpenCode and run `/approver status` in a session in the opted-in project.
 For this example, expect `Approval review · d3 · on`.
 
 To answer requests the AI leaves at `ask`, set **Settings → Permissions** to
@@ -129,15 +129,15 @@ supplies its own full reviewer settings, including any credentials or policy fil
 
 ## Control review in a session
 
-In the OpenCode terminal, use `/approve off` to stop model review for the
-top-level session and its subagents. Use `/approve on` to resume it and
-`/approve status` (or `/approve`) to see the effective reviewer and session
+In the OpenCode terminal, use `/approver off` to stop model review for the
+top-level session and its subagents. Use `/approver on` to resume it and
+`/approver status` (or `/approver`) to see the effective reviewer and session
 status. These commands apply to the same group when run from a subagent session.
 When review is unavailable, the status explains the reason. The on/off choice
 is saved for the top-level session across restarts. The project still needs to
 be opted in through `approval-review.json`.
 
-Use `/approve log` to open the reviewer call log for the current session. The
+Use `/approver log` to open the reviewer call log for the current session. The
 panel lists recent decision and chat reviewer calls with their action, model,
 verdict or failure outcome, duration, and the hook effect when it differs from
 the verdict. Each call also shows the reviewed shell command or file path on
@@ -157,7 +157,7 @@ OpenCode.
 
 The prompt footer shows the current session’s reviewer model and status, such
 as `AI approval · d3 · on`. It refreshes when you switch sessions or use
-`/approve on` or `/approve off`. Sessions outside opted-in projects show
+`/approver on` or `/approver off`. Sessions outside opted-in projects show
 `AI approval · unavailable`. The indicator is hidden by default. Omit the
 option or set it to `false` to hide it again.
 

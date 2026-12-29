@@ -92,7 +92,7 @@ export default Plugin.define({
           title: "Control approval review",
           group: "Session",
           palette: true,
-          slash: { name: "approve", arguments: true },
+          slash: { name: "approver", arguments: true },
           enabled: () => context.ui.router.current().type === "session",
           async run(input) {
             const route = context.ui.router.current();
@@ -113,7 +113,7 @@ export default Plugin.define({
               command !== "status"
             ) {
               context.ui.toast.show({
-                message: "Usage: /approve on|off|status|log",
+                message: "Usage: /approver on|off|status|log",
               });
               return;
             }
