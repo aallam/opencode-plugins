@@ -140,11 +140,23 @@ async function loadReviewer(reviewer) {
     }
   }
 
+  const maxUserChars = reviewer.maxUserChars ?? 4000;
+  if (
+    !Number.isInteger(maxUserChars) ||
+    maxUserChars < 100 ||
+    maxUserChars > 100_000
+  ) {
+    throw new Error(
+      "reviewer.maxUserChars must be an integer between 100 and 100000",
+    );
+  }
+
   return {
     type: reviewer.type,
     model: reviewer.model,
     endpoint,
     auth,
+    maxUserChars,
     policy: await loadReviewerPolicy(reviewer.policyFile),
   };
 }

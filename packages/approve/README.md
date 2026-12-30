@@ -75,6 +75,12 @@ Choose the reviewer endpoint shape for your provider:
 Set `model` and the auth environment variable to match your provider. Restart
 OpenCode after changing the configuration.
 
+Set `reviewer.maxUserChars` to change the user context budget from its default
+of `4000` characters. The value must be an integer between `100` and `100000`.
+When recent messages exceed the budget, the plugin keeps the newest text and
+marks trimmed messages with `[earlier text omitted]`. A project override can
+set its own value.
+
 ## Automatic approvals
 
 Manage standing rules in OpenCode. An `allow` rule lets an action run directly,
@@ -186,8 +192,8 @@ option or set it to `false` to hide it again.
 The plugin reviews top-level sessions in opted-in local projects and subagents
 whose entire parent chain uses the same local directory. It sends:
 
-- **User context.** Recent user messages from the top-level session within
-  length limits.
+- **User context.** Recent user messages from the top-level session, truncated
+  from the start to fit `reviewer.maxUserChars`.
 - **Delegated context.** Subagent reviews also include recent user messages from
   the subagent session as delegated task context within the same length and
   secret limits. Those messages do not authorize the action.

@@ -67,14 +67,14 @@ marks the configured reviewer. Only requests in the plugin's review scope cross 
   reviews also include recent user text from the issuing session as delegated task context within
   the same limits, without treating it as user authorization. A single pause setting on the
   top-level session controls review for the whole group.
-- **Reviewer.** A matching project override selects the endpoint, model, credentials, and policy.
-  Without an override, the plugin uses the default reviewer.
+- **Reviewer.** A matching project override selects the endpoint, model, credentials, context
+  budget, and policy. Without an override, the plugin uses the default reviewer.
 
 ### What the reviewer receives
 
 | Request | Data sent |
 | --- | --- |
-| All reviewed requests | Review policy, recent top-level user text within length limits, action type, and permission resources |
+| All reviewed requests | Review policy, recent top-level user text truncated to the reviewer context budget, action type, and permission resources |
 | Subagents | Recent user messages from the subagent session as delegated task context within the same limits |
 | Shell | Command, working directory, and any verified external directory targets |
 | Edit | Change size and whether it applies to every match |

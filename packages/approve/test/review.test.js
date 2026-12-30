@@ -650,6 +650,19 @@ test("rejects a removed shadow setting instead of enabling approvals", async (t)
   );
 });
 
+test("rejects an invalid reviewer user context limit", async (t) => {
+  for (const maxUserChars of [99, 100001, "4000", 4000.5]) {
+    await assert.rejects(
+      fixture(t, {
+        config: ({ reviewer }) => ({
+          reviewer: { ...reviewer, maxUserChars },
+        }),
+      }),
+      /reviewer\.maxUserChars must be an integer between 100 and 100000/,
+    );
+  }
+});
+
 test("pauses and resumes review for a single session", async (t) => {
   const f = await fixture(t);
   assert.deepEqual(await f.sessionReview("status"), {
@@ -839,24 +852,140 @@ test("reviews a nested subagent tool call against the user's top-level request",
   assert.equal((await f.audit()).outcome, "reviewed");
 });
 
-test("omits invalid subagent context while reviewing against the root request", async (t) => {
-  for (const prompt of ["x".repeat(4001), "api_key=synthetic-secret-value"]) {
-    const command = "git status --short";
-    const f = await fixture(t, {
-      sessions: { session: { parentID: "root" }, root: {} },
-      sessionMessages: {
-        session: [{ type: "user", text: prompt }, shellMessages(command)[1]],
-        root: [{ type: "user", text: "Inspect this repository." }],
+test("truncates long subagent context while reviewing against the root request", async (t) => {
+  const command = "git status --short";
+  const f = await fixture(t, {
+    sessions: { session: { parentID: "root" }, root: {} },
+    sessionMessages: {
+      session: [
+        { type: "user", text: "x".repeat(4001) },
+        shellMessages(command)[1],
+      ],
+      root: [{ type: "user", text: "Inspect this repository." }],
+    },
+  });
+  assert.equal((await f.evaluate("shell", [command])).effect, "allow");
+  assert.equal(f.calls.length, 1);
+  const input = JSON.parse(f.calls[0].body.state);
+  assert.deepEqual(input.userRequests, ["Inspect this repository."]);
+  assert.equal(input.delegatedTask.length, 1);
+  assert.equal(input.delegatedTask[0].length, 4000);
+  assert.ok(input.delegatedTask[0].startsWith("[earlier text omitted] "));
+  await f.audit();
+});
+
+test("omits secret subagent context while reviewing against the root request", async (t) => {
+  const command = "git status --short";
+  const f = await fixture(t, {
+    sessions: { session: { parentID: "root" }, root: {} },
+    sessionMessages: {
+      session: [
+        { type: "user", text: "api_key=synthetic-secret-value" },
+        shellMessages(command)[1],
+      ],
+      root: [{ type: "user", text: "Inspect this repository." }],
+    },
+  });
+  assert.equal((await f.evaluate("shell", [command])).effect, "allow");
+  assert.equal(f.calls.length, 1);
+  const input = JSON.parse(f.calls[0].body.state);
+  assert.deepEqual(input.userRequests, ["Inspect this repository."]);
+  assert.ok(!("delegatedTask" in input));
+  assert.ok(!JSON.stringify(f.calls[0]).includes("synthetic-secret-value"));
+  await f.audit();
+});
+
+test("truncates long root user context instead of skipping review", async (t) => {
+  const command = "git status --short";
+  const prompt = "Requirement detail. ".repeat(300) + "Final instruction.";
+  const followUp = "btw, the idea is to have this in hestia";
+  const f = await fixture(t);
+  f.setMessages([
+    { type: "user", text: prompt },
+    { type: "user", text: followUp },
+    shellMessages(command)[1],
+  ]);
+  assert.equal((await f.evaluate("shell", [command])).effect, "allow");
+  assert.equal(f.calls.length, 1);
+  const input = JSON.parse(f.calls[0].body.state);
+  assert.equal(input.userRequests.length, 2);
+  assert.equal(input.userRequests[1], followUp);
+  assert.equal(
+    input.userRequests.reduce((sum, value) => sum + value.length, 0),
+    4000,
+  );
+  assert.ok(input.userRequests[0].startsWith("[earlier text omitted] "));
+  assert.ok(input.userRequests[0].endsWith("Final instruction."));
+  assert.equal((await f.audit()).outcome, "reviewed");
+});
+
+test("uses the configured reviewer user context limit", async (t) => {
+  const command = "git status --short";
+  const prompt = "x".repeat(1500);
+  const f = await fixture(t, {
+    config: ({ reviewer }) => ({
+      reviewer: { ...reviewer, maxUserChars: 500 },
+    }),
+  });
+  f.setMessages([
+    { type: "user", text: prompt },
+    shellMessages(command)[1],
+  ]);
+  assert.equal((await f.evaluate("shell", [command])).effect, "allow");
+  const input = JSON.parse(f.calls[0].body.state);
+  assert.equal(input.userRequests.length, 1);
+  assert.equal(input.userRequests[0].length, 500);
+  assert.ok(input.userRequests[0].startsWith("[earlier text omitted] "));
+  assert.ok(input.userRequests[0].endsWith("x".repeat(477)));
+  await f.audit();
+});
+
+test("omits an older message when the remaining budget cannot fit the truncation marker", async (t) => {
+  const command = "git status --short";
+  const f = await fixture(t, {
+    config: ({ reviewer }) => ({
+      reviewer: { ...reviewer, maxUserChars: 100 },
+    }),
+  });
+  const middle = "B".repeat(40);
+  const newest = "C".repeat(40);
+  f.setMessages([
+    { type: "user", text: "A".repeat(50) },
+    { type: "user", text: middle },
+    { type: "user", text: newest },
+    shellMessages(command)[1],
+  ]);
+  assert.equal((await f.evaluate("shell", [command])).effect, "allow");
+  const input = JSON.parse(f.calls[0].body.state);
+  assert.deepEqual(input.userRequests, [middle, newest]);
+  await f.audit();
+});
+
+test("honors a project override reviewer user context limit", async (t) => {
+  const command = "git status --short";
+  const f = await fixture(t, {
+    config: ({ project, reviewer }) => ({
+      projectOverrides: {
+        [project]: {
+          reviewer: {
+            type: reviewer.type,
+            endpoint: reviewer.endpoint,
+            model: reviewer.model,
+            maxUserChars: 500,
+          },
+        },
       },
-    });
-    assert.equal((await f.evaluate("shell", [command])).effect, "allow");
-    assert.equal(f.calls.length, 1);
-    const input = JSON.parse(f.calls[0].body.state);
-    assert.deepEqual(input.userRequests, ["Inspect this repository."]);
-    assert.ok(!("delegatedTask" in input));
-    assert.ok(!JSON.stringify(f.calls[0]).includes("synthetic-secret-value"));
-    await f.audit();
-  }
+    }),
+  });
+  f.setMessages([
+    { type: "user", text: "x".repeat(1500) },
+    shellMessages(command)[1],
+  ]);
+  assert.equal((await f.evaluate("shell", [command])).effect, "allow");
+  const input = JSON.parse(f.calls[0].body.state);
+  assert.equal(input.userRequests.length, 1);
+  assert.equal(input.userRequests[0].length, 500);
+  await f.audit();
 });
 
 test("shares approval controls across the parent session and its subagents", async (t) => {
@@ -982,6 +1111,14 @@ test("does not log requests that never reach the reviewer", async (t) => {
   await f.evaluate("read", [f.secret]);
   f.setMessages([{ type: "user", text: "api_key=synthetic-secret-value" }]);
   await f.evaluate();
+  f.setMessages([
+    {
+      type: "user",
+      text: "api_key=synthetic-secret-value " + "x".repeat(5000),
+    },
+    shellMessages("git status --short")[1],
+  ]);
+  await f.evaluate("shell", ["git status --short"]);
   assert.deepEqual(f.events, []);
   assert.deepEqual(await f.sessionLog("session"), { entries: [] });
 });

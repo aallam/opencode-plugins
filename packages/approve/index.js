@@ -10,7 +10,7 @@ import { ApprovalReview } from "./rpc.js";
 import { registerShellEvidence } from "./shell-evidence.js";
 
 const supportedActions = new Set(["read", "edit", "shell"]);
-const maxUserChars = 4000;
+const truncationMarker = "[earlier text omitted] ";
 const maxInFlight = 2;
 const maxQueued = 8;
 const sensitiveSegment =
@@ -32,16 +32,39 @@ function boundedStrings(values, maxLength) {
   );
 }
 
-function lastUserMessages(messages) {
-  const user = messages.filter((message) => message.type === "user").slice(-3);
-  const text = user.map((message) => message.text);
+function fitUserMessage(message, limit) {
+  if (message.length <= limit) return message;
+  return (
+    truncationMarker + message.slice(-(limit - truncationMarker.length))
+  );
+}
+
+function lastUserMessages(messages, maxUserChars) {
+  const text = messages
+    .filter((message) => message.type === "user")
+    .slice(-3)
+    .map((message) => message.text);
   if (
-    !boundedStrings(text, maxUserChars) ||
-    text.some((message) => !message.trim()) ||
-    text.reduce((sum, value) => sum + value.length, 0) > maxUserChars
+    text.length === 0 ||
+    text.some(
+      (message) =>
+        typeof message !== "string" ||
+        !message.trim() ||
+        secretPattern.test(message),
+    )
   )
     return;
-  return text;
+  const bounded = [];
+  let remaining = maxUserChars;
+  for (let index = text.length - 1; index >= 0 && remaining > 0; index--) {
+    const message = text[index];
+    if (message.length > remaining && remaining <= truncationMarker.length)
+      break;
+    const fitted = fitUserMessage(message, remaining);
+    bounded.unshift(fitted);
+    remaining -= fitted.length;
+  }
+  return bounded;
 }
 
 function toolInvocation(messages, source) {
@@ -421,12 +444,12 @@ export async function setupApproval(context, { scope, readShell } = {}) {
                   { sessionID: rootSessionID },
                   { signal },
                 );
-          const user = lastUserMessages(userMessages);
+          const user = lastUserMessages(userMessages, reviewer.maxUserChars);
           if (!user) return;
           const delegatedTask =
             sessionID === rootSessionID
               ? undefined
-              : lastUserMessages(messages);
+              : lastUserMessages(messages, reviewer.maxUserChars);
           const scope = await evaluateEligibility(
             event,
             messages,
